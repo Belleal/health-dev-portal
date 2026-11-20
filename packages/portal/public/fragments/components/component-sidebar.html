@@ -3,7 +3,8 @@
     brand and navigation slots filled and the rest as it is, but for the words the framework writes in English (the
     navigation's name, the collapse button and the theme button), which are labelled here in both languages; the
     framework's own file keeps them (CA-595). The static-path search resolves this file in preference to the
-    framework's. Development is for an editor, a reader or an approver, Upload for an editor, and People, Settings and Environment status an admin's: the `studio` block of
+    framework's. Releases and Development are for an editor, a reader or an approver, Upload for an editor, and People, Settings and
+    Environment status an admin's: the `studio` block of
     /app/config says whether the person is either, and the server refuses the screens to anyone else, so hiding them
     here is courtesy and not the control. A later screen adds its entry to the admin group, or beside Home for a staff
     screen.
@@ -32,6 +33,16 @@
             <span class="ti-sidebar-item-label" x-text-label="studio.nav.home">Home</span>
         </a>
 
+        <template x-if="readsReleases()">
+            <a href="/app/releases" class="ti-sidebar-item" x-bind:class="{ active: active === 'releases' }"
+               x-text-label:data-tip="studio.nav.releases" x-text-label:aria-label="studio.nav.releases"
+               data-tip="Releases" aria-label="Releases" @click.prevent="navigate( 'releases', 'releases' )">
+                <span class="ti-sidebar-item-icon">
+                    <span class="ti-icon send md" aria-hidden="true"></span>
+                </span>
+                <span class="ti-sidebar-item-label" x-text-label="studio.nav.releases">Releases</span>
+            </a>
+        </template>
         <template x-if="readsDevelopment()">
             <a href="/app/development" class="ti-sidebar-item" x-bind:class="{ active: active === 'development' }"
                x-text-label:data-tip="studio.nav.development" x-text-label:aria-label="studio.nav.development"

@@ -32,7 +32,7 @@ const { CHANGE_CATEGORY, RELEASE_STATUS } = require( "@health-dev-portal/spec-mo
 const { specName } = require( "#spec-names" );
 const { namesOf } = require( "#studio/people" );
 const { refusalOf, refuse } = require( "#studio/refusals" );
-const { canSeeSpec, editorSpecsOf, requireDevelopmentReader, requireEditor, requireSpecOf } = require( "#studio/roles" );
+const { canSeeSpec, editorSpecsOf, isEditor, requireDevelopmentReader, requireEditor, requireSpecOf } = require( "#studio/roles" );
 const { formatSofia } = require( "#studio/sofia-time" );
 
 const CATEGORIES = Object.freeze( Object.values( CHANGE_CATEGORY ) );
@@ -47,10 +47,19 @@ const MAX_REVISION = 2147483647;
 const isRevision = ( value ) => Number.isInteger( value ) && value >= 1 && value <= MAX_REVISION;
 const isBlank = ( value ) => typeof value !== "string" || value.trim() === "";
 
-// An entry as the screen reads it: the stored columns it shows, and which of the two languages its text lacks, so that a
-// translation still to be written is marked and not mistaken for an entry that says nothing. `revision` is what a save
-// names, to be refused if the entry has changed since.
-const entryOf = ( entry ) => ( {
+/**
+ * A changelog entry as the studio's screens read it: the stored columns they show, and which of the two languages its text
+ * lacks, so that a translation still to be written is marked and not mistaken for an entry that says nothing. `revision` is
+ * what a save names, to be refused if the entry has changed since. The Development screen reads a version's entries by it,
+ * and the release screen the entries a round was submitted with, which are the same stored columns.
+ *
+ * @method
+ * @param {Object} entry An entry as `loadEntries` gives it, or as a round keeps it.
+ * @returns {{id: string, revision: number, category: string, origin: string, target: ({kind: string, identity: string}|null), before: (string|null),
+ *     after: (string|null), textBg: (string|null), textEn: (string|null), dropped: boolean, flagged: boolean, missing: string[]}}
+ * @public
+ */
+const entryOf = module.exports.changelogEntryOf = ( entry ) => ( {
     id: entry.id,
     revision: entry.revision,
     category: entry.category,
@@ -78,8 +87,10 @@ const underReview = ( release ) => release !== null && release.status === RELEAS
  * @param {Object} db The portal's database.
  * @param {Object} session The requesting session.
  * @param {string} [language] The screen's language, for the spec's name and the time; Bulgarian without one.
- * @returns {Promise<{versions: Array<{version: string, spec: string, name: string, kind: string, base: string|null, release: ({id: string, status: string}|null),
- *     anomalies: {blocking: number, warning: number}, lastUpload: ({by: string, atText: string, file: (string|null)}|null)}>}>} In the order of the specs.
+ * @returns {Promise<{submitter: boolean, versions: Array<{version: string, spec: string, name: string, kind: string, base: string|null, release: ({id: string, status: string}|null),
+ *     anomalies: {blocking: number, warning: number}, lastUpload: ({by: string, atText: string, file: (string|null)}|null), submittable: boolean}>}>} In the order of
+ *     the specs. `submitter` is whether the person submits at all, an editor; `submittable` whether they may submit the version now, as a release of
+ *     its own or with others: of their own spec, in no release, and let through by `submitRelease`'s own check.
  * @throws {TiException} `E_SEC_UNAUTHORIZED_ACCESS` (403) unless the session is an editor's, a reader's or an approver's.
  * @public
  */
@@ -87,8 +98,15 @@ module.exports.developmentView = async ( db, session, language = "bg" ) => {
     requireDevelopmentReader( session );
     const lang = language === "en" ? "en" : "bg";
     const [ listed, names ] = await Promise.all( [ listDevelopment( db ), namesOf( db ) ] );
+    const own = editorSpecsOf( session );
+    const visible = listed.filter( ( one ) => canSeeSpec( session, one.spec ) );
+    // A version in a release goes back with its release, by Resubmit; one in none goes in by Submit, when the data layer's own check finds no
+    // rule against it. Only the person's own are asked: `editorSpecsOf` is none for anyone who is not an editor.
+    const submittable = await Promise.all( visible.map( async ( one ) => one.release === null && ( own === null || own.includes( one.spec ) )
+        && ( await submissionRefusals( db, one.version ) ).length === 0 ) );
     return {
-        versions: listed.filter( ( one ) => canSeeSpec( session, one.spec ) ).map( ( one ) => ( {
+        submitter: isEditor( session.user.roles ),
+        versions: visible.map( ( one, index ) => ( {
             version: one.version,
             spec: one.spec,
             name: specName( one.spec, lang ),
@@ -100,7 +118,8 @@ module.exports.developmentView = async ( db, session, language = "bg" ) => {
                 by: names.get( one.lastUpload.actor ) || one.lastUpload.actor,
                 atText: formatSofia( one.lastUpload.at, lang, { time: true } ),
                 file: one.lastUpload.file ? one.lastUpload.file.name : null
-            }
+            },
+            submittable: submittable[ index ]
         } ) )
     };
 };

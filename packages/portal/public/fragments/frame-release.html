@@ -1,0 +1,214 @@
+<!--
+    A release (editors, readers and approvers, plan 9b): its versions, its rounds with the approver's comments and the changelogs each
+    went with, and, for its editor, Withdraw on a version and Resubmit. Withdrawing is asked in the page first: the question names the
+    version and says whether the release is then abandoned, which the screen does not undo. The fragment's roles gate this HTML;
+    /app/release, /app/release-resubmit and /app/version-withdraw check the role, and every spec of the release, again themselves.
+    Alpine runs in CSP mode, so tiStudioRelease shapes every line and does every comparison; the template reads plain properties and
+    calls its methods. Every value is shown by x-text, never as markup: a summary, a comment and a change's text are people's free text.
+    A state is said in words, never by colour alone (WCAG 1.4.1).
+-->
+<div class="ti-page" x-data="tiStudioRelease">
+
+    <div class="ti-page-head">
+        <div class="ti-page-eyebrow" x-text-label="studio.release.eyebrow">Releases</div>
+        <h1 class="ti-page-title" x-text-label="studio.release.title">Release</h1>
+        <p class="ti-page-subtitle" x-text-label="studio.release.intro">The release's versions, its rounds with the approver's comments, and the changelogs each was submitted with.</p>
+    </div>
+
+    <!-- What the screen is doing, a refusal, or a result, announced as it changes. Outside every x-if, so the region is in the page before
+         its first text is written, which a screen reader needs in order to announce it. -->
+    <p id="ti-release-status" class="ti-development-status" role="status" aria-live="polite" x-text="statusText"></p>
+
+    <div>
+        <button type="button" id="ti-release-back" class="ti-btn" x-bind:disabled="isSaving()" @click="back()" x-text-label="studio.release.back">All releases</button>
+    </div>
+
+    <template x-if="busy">
+        <div class="ti-empty-state">
+            <div class="ti-empty-state-title" x-text-label="studio.home.loading">Loading…</div>
+        </div>
+    </template>
+
+    <template x-if="isMissing()">
+        <div class="ti-empty-state">
+            <div class="ti-empty-state-title" x-text-label="studio.release.missing">No release is chosen.</div>
+        </div>
+    </template>
+
+    <template x-if="loaded">
+        <div id="ti-release" x-bind:aria-busy="isSaving()">
+            <section class="ti-panel" aria-labelledby="ti-release-title">
+                <h2 id="ti-release-title" tabindex="-1" x-text="title"></h2>
+                <ul>
+                    <li id="ti-release-status-line" x-text="statusLine"></li>
+                    <li x-text="createdLine"></li>
+                </ul>
+                <template x-if="hasNote()">
+                    <p id="ti-release-note" x-text="noteText"></p>
+                </template>
+                <h3 x-text-label="studio.release.summary">Summary</h3>
+                <dl>
+                    <dt x-text-label="studio.release.summary-bg">In Bulgarian</dt>
+                    <dd lang="bg" x-text="summaryBg"></dd>
+                    <dt x-text-label="studio.release.summary-en">In English</dt>
+                    <dd lang="en" x-text="summaryEn"></dd>
+                </dl>
+            </section>
+
+            <section class="ti-panel" aria-labelledby="ti-release-versions-title">
+                <h2 id="ti-release-versions-title" tabindex="-1" x-text-label="studio.release.versions">Versions</h2>
+                <template x-if="hasNoVersions()">
+                    <p x-text-label="studio.release.no-versions">The release holds no version now.</p>
+                </template>
+                <template x-if="hasVersions()">
+                    <table class="ti-table" id="ti-release-versions">
+                        <thead>
+                            <tr>
+                                <th scope="col" x-text-label="studio.release.col-spec">Spec</th>
+                                <th scope="col" x-text-label="studio.release.col-kind">Kind</th>
+                                <th scope="col" x-text-label="studio.release.col-version">Version</th>
+                                <th scope="col" x-text-label="studio.release.col-anomalies">Anomalies</th>
+                                <th scope="col" x-text-label="studio.release.col-conflicts">Conflicts</th>
+                                <th scope="col"><span x-text-label="studio.release.col-action">Action</span></th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <template x-for="one in versions" x-bind:key="one.id">
+                                <tr>
+                                    <th scope="row" x-text="one.specText"></th>
+                                    <td x-text="one.kindText"></td>
+                                    <td x-text="one.versionText"></td>
+                                    <td x-text="one.anomaliesText"></td>
+                                    <td x-text="one.conflictsText"></td>
+                                    <td>
+                                        <template x-if="one.canWithdraw">
+                                            <button type="button" class="ti-btn sm" x-bind:id="one.buttonId" x-bind:aria-label="one.withdrawText" x-bind:disabled="isSaving()" @click="askWithdraw( one.id )" x-text-label="studio.release.withdraw">Withdraw</button>
+                                        </template>
+                                    </td>
+                                </tr>
+                            </template>
+                        </tbody>
+                    </table>
+                </template>
+
+                <!-- The question a withdrawal asks first, in the page: the screen does not undo a withdrawal, nor the abandonment of a release
+                     left empty. Its own buttons are held, with every other control, while the answer is on its way. -->
+                <template x-if="isConfirming()">
+                    <section id="ti-release-confirm" class="ti-panel" aria-labelledby="ti-release-confirm-title">
+                        <h3 id="ti-release-confirm-title" tabindex="-1" x-text="confirmTitle()"></h3>
+                        <p x-text-label="studio.release.confirm-text">The version leaves the release and stays in development, free to be submitted again. The screen does not undo this.</p>
+                        <template x-if="confirmAbandons()">
+                            <p><strong x-text-label="studio.release.confirm-abandons">It is the release's last version: the release will be abandoned, and cannot be submitted again.</strong></p>
+                        </template>
+                        <template x-if="confirmStays()">
+                            <p x-text-label="studio.release.confirm-stays">The release keeps its other versions.</p>
+                        </template>
+                        <div>
+                            <button type="button" id="ti-release-confirm-yes" class="ti-btn primary" x-bind:aria-label="confirmYesText()" x-bind:disabled="isSaving()" @click="withdraw()" x-text-label="studio.release.confirm-yes">Yes, withdraw</button>
+                            <button type="button" id="ti-release-confirm-no" class="ti-btn" x-bind:disabled="isSaving()" @click="keep()" x-text-label="studio.release.confirm-no">No, keep it in the release</button>
+                        </div>
+                    </section>
+                </template>
+            </section>
+
+            <template x-if="goesBack()">
+                <section class="ti-panel" aria-labelledby="ti-release-resubmit-title">
+                    <h2 id="ti-release-resubmit-title" x-text-label="studio.release.resubmit-title">Send it back for review</h2>
+                    <template x-if="canResubmit">
+                        <div>
+                            <p id="ti-release-resubmit-hint" x-text-label="studio.release.can-resubmit">The release can go back for review as a new round.</p>
+                            <button type="button" id="ti-release-resubmit" class="ti-btn primary" aria-describedby="ti-release-resubmit-hint" x-bind:disabled="isSaving()" @click="resubmit()" x-text-label="studio.release.resubmit">Resubmit</button>
+                        </div>
+                    </template>
+                    <template x-if="cannotGoBack()">
+                        <div>
+                            <p x-text-label="studio.release.cannot-resubmit">The release cannot go back for review yet:</p>
+                            <ul id="ti-release-reasons">
+                                <template x-for="one in reasons" x-bind:key="one.id">
+                                    <li x-text="one.text"></li>
+                                </template>
+                            </ul>
+                        </div>
+                    </template>
+                </section>
+            </template>
+
+            <!-- A refused write: its reason, and every reason a refused round gave, each on its version. Focus comes here, so it can take it. -->
+            <template x-if="hasRefusal()">
+                <div id="ti-release-refused" class="ti-panel" tabindex="-1">
+                    <h2 x-text-label="studio.release.refused">Refused</h2>
+                    <p x-text="refusalText"></p>
+                    <ul id="ti-release-refused-reasons">
+                        <template x-for="one in refusalReasons" x-bind:key="one.id">
+                            <li x-text="one.text"></li>
+                        </template>
+                    </ul>
+                </div>
+            </template>
+
+            <section id="ti-release-history" class="ti-panel" aria-labelledby="ti-release-history-title">
+                <h2 id="ti-release-history-title" x-text-label="studio.release.history">History</h2>
+                <template x-if="hasNoRounds()">
+                    <p x-text-label="studio.release.no-rounds">The release has no rounds yet.</p>
+                </template>
+                <template x-for="round in rounds" x-bind:key="round.number">
+                    <article class="ti-release-round">
+                        <h3 x-text="round.heading"></h3>
+                        <ul>
+                            <li x-text="round.submittedText"></li>
+                            <li x-text="round.decisionText"></li>
+                        </ul>
+                        <h4 x-text-label="studio.release.comments">Comments</h4>
+                        <template x-if="round.noComments">
+                            <p x-text-label="studio.release.no-comments">No comments.</p>
+                        </template>
+                        <ul>
+                            <template x-for="comment in round.comments" x-bind:key="comment.id">
+                                <li>
+                                    <p x-text="comment.lead"></p>
+                                    <p x-text="comment.text"></p>
+                                </li>
+                            </template>
+                        </ul>
+                        <template x-for="changelog in round.changelogs" x-bind:key="changelog.id">
+                            <details>
+                                <summary x-text="changelog.title"></summary>
+                                <template x-if="changelog.empty">
+                                    <p x-text-label="studio.release.changelog-empty">The changelog was empty.</p>
+                                </template>
+                                <ol>
+                                    <template x-for="entry in changelog.entries" x-bind:key="entry.id">
+                                        <li>
+                                            <h5 x-text="entry.heading"></h5>
+                                            <p>
+                                                <template x-for="mark in entry.marks" x-bind:key="mark.id">
+                                                    <strong class="ti-tag" x-text="mark.text"></strong>
+                                                </template>
+                                            </p>
+                                            <dl>
+                                                <dt x-text-label="studio.development.origin">Origin</dt>
+                                                <dd x-text="entry.originText"></dd>
+                                                <dt x-text-label="studio.development.before">Before</dt>
+                                                <dd><code x-text="entry.before"></code></dd>
+                                                <dt x-text-label="studio.development.after">After</dt>
+                                                <dd><code x-text="entry.after"></code></dd>
+                                                <dt x-text-label="studio.development.text-bg">Text in Bulgarian</dt>
+                                                <dd lang="bg" x-text="entry.textBg"></dd>
+                                                <dt x-text-label="studio.development.text-en">Text in English</dt>
+                                                <dd lang="en" x-text="entry.textEn"></dd>
+                                            </dl>
+                                        </li>
+                                    </template>
+                                </ol>
+                                <template x-if="changelog.hasMore">
+                                    <p x-text="changelog.moreText"></p>
+                                </template>
+                            </details>
+                        </template>
+                    </article>
+                </template>
+            </section>
+        </div>
+    </template>
+
+</div>

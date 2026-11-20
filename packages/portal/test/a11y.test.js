@@ -19,7 +19,8 @@
  * Accessibility in real Chromium (plan 8a, Task 9; design record §8.5, EN 301 549): every kind of page, in both languages
  * where it has two, is opened in a browser and checked by axe against WCAG 2.1 A and AA. A rule is never switched off and
  * no element is excluded: a violation is fixed in the page or the stylesheet that has it. The studio's staff screens are
- * checked signed in, in both languages (plan 9a, Task 7); Upload as an editor, also after a check, and Development, also with a changelog open (plan 9b).
+ * checked signed in, in both languages (plan 9a, Task 7); Upload as an editor, also after a check, and Development, also with a changelog open and
+ * with a submission refused; Releases, and a returned release, also with a withdrawal's question open (plan 9b).
  */
 
 const { after, before, describe, it } = require( "node:test" );
@@ -28,6 +29,7 @@ const assert = require( "node:assert/strict" );
 const { IN_CI, SEED, SEEDED, get, seedContent, startPortal } = require( "./support/server" );
 const { grant, signIn } = require( "./support/staff" );
 const { elementOf, pagesToCheck } = require( "./support/pages" );
+const { returnedRelease, withPortalData } = require( "./support/rounds" );
 const { openDatabase } = require( "@health-dev-portal/data/database" );
 const { addMaintenance, setStatus } = require( "@health-dev-portal/data/status" );
 const { EVERY_SPEC, ROLE } = require( "@health-dev-portal/data/staff" );
@@ -36,6 +38,7 @@ const paths = require( "#paths" );
 
 const TAGS = [ "wcag2a", "wcag2aa", "wcag21a", "wcag21aa" ];
 const SPEC = SEED.ePrescription.spec;
+const SYNTHETIC_BLOCKING = "INSERT INTO anomalies ( version_id, anomaly_no, item_no, type, level, message, sheet, row_number, column_number, details ) VALUES ( ?, 9301, NULL, 'synthetic', 'blocking', 'A synthetic blocking anomaly', NULL, NULL, NULL, '{}' )";
 
 describe( "Accessibility, in Chromium", { skip: !SEEDED && "the portal's seed is not built (npm run fixtures:fetch, then npm test)" }, () => {
     let portal = null;
@@ -114,13 +117,17 @@ describe( "Accessibility, in Chromium", { skip: !SEEDED && "the portal's seed is
             context.skip( skip );
             return;
         }
-        const people = [ [ "admin", [ "/studio/", "/app/people", "/app/settings", "/app/environment-status" ] ], [ "editor", [ "/app/upload", "/app/development" ] ], [ "nobody", [ "/studio/" ] ] ];
-        const found = [];
-        for ( const [ username ] of people ) {
+        for ( const username of [ "admin", "editor", "approver", "nobody" ] ) {
             await signIn( portal.url, username );
         }
         await grant( portal.database, "admin", [ { role: ROLE.ADMIN, spec: EVERY_SPEC } ] );
         await grant( portal.database, "editor", [ { role: ROLE.EDITOR, spec: EVERY_SPEC } ] );
+        // A release the approver returned with comments, so that the release screen is drawn with its versions, its history and the editor's
+        // actions (plan 9b, Task 8).
+        const { release: returnedId } = await withPortalData( portal, ( db, store ) => returnedRelease( db, store, [ "CL021" ] ) );
+        const people = [ [ "admin", [ "/studio/", "/app/people", "/app/settings", "/app/environment-status" ] ],
+            [ "editor", [ "/app/upload", "/app/development", "/app/releases", `/app/release?id=${ returnedId }` ] ], [ "nobody", [ "/studio/" ] ] ];
+        const found = [];
         // A list's CSV the check accepts with warnings, so the result is drawn with an anomaly list: a word that mixes
         // Latin and Cyrillic letters, and an entry valid until a version before its own (both warnings in spec-model).
         const list = structuredClone( await seedContent( "CL008", SEED.nomenclatures ) );
@@ -174,6 +181,29 @@ describe( "Accessibility, in Chromium", { skip: !SEEDED && "the portal's seed is
                         await staffPage.waitForSelector( "#ti-development-entries textarea" );
                         await staffPage.waitForLoadState( "networkidle" );
                         await analyse( staffPage, `${ username } ${ language } ${ address } (a changelog open)` );
+                        // And once more with a submission refused, its reasons listed: the rules' version gains a blocking anomaly after the
+                        // screen offered it, and is refused for it (plan 9b, Task 8).
+                        await staffPage.goto( requested );
+                        await staffPage.waitForSelector( "#ti-development-submit-form input[type=\"checkbox\"][data-spec=\"rules\"]" );
+                        await staffPage.check( "#ti-development-submit-form input[type=\"checkbox\"][data-spec=\"rules\"]" );
+                        await staffPage.fill( "#ti-development-summary-bg", "Синтетично издание за проверката" );
+                        await staffPage.fill( "#ti-development-summary-en", "A synthetic release for the check" );
+                        await withPortalData( portal, ( db ) => db.run( SYNTHETIC_BLOCKING, [ developing.version ] ) );
+                        try {
+                            await staffPage.click( "#ti-development-submit-button" );
+                            await staffPage.waitForSelector( "#ti-development-submit-reasons li" );
+                            await staffPage.waitForLoadState( "networkidle" );
+                            await analyse( staffPage, `${ username } ${ language } ${ address } (a submission refused)` );
+                        } finally {
+                            await withPortalData( portal, ( db ) => db.run( "DELETE FROM anomalies WHERE version_id = ? AND anomaly_no = 9301", [ developing.version ] ) );
+                        }
+                    }
+                    // The release screen once more with the question a withdrawal asks first, which writes nothing until it is answered.
+                    if ( address.startsWith( "/app/release?" ) ) {
+                        await staffPage.click( "#ti-release-versions button" );
+                        await staffPage.waitForSelector( "#ti-release-confirm" );
+                        await analyse( staffPage, `${ username } ${ language } ${ address } (asked before withdrawing)` );
+                        await staffPage.click( "#ti-release-confirm-no" );
                     }
                 }
                 await browserContext.close();

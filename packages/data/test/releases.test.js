@@ -27,7 +27,8 @@ const { ensureSpec, loadAnomalies, loadItems, storeVersion } = require( "#versio
 const { memoryStore } = require( "#files" );
 const { addChangelogEntry } = require( "#changelog" );
 const { applyEdits, recheckVersion } = require( "#editing" );
-const { listReleases, loadRelease, releaseOverview, resubmissionRefusals, submissionRefusals, submitRelease, submitRound } = require( "#releases" );
+const { listReleases, loadRelease, releaseOverview, resubmissionRefusals, submissionRefusals, submitRelease, submitRound, withdrawVersion } = require( "#releases" );
+const { returnRelease } = require( "#review" );
 const { eachDatabase, interleaved } = require( "./support/databases" );
 const { ACTOR, APPROVER, BY_EDITOR, NOW, cleanModule, putUnderReview } = require( "./support/lifecycle" );
 const { codeListVersion, moduleVersion } = require( "./support/models" );
@@ -198,6 +199,26 @@ eachDatabase( "Releases", ( db ) => {
         assert.ok( !queries.some( ( sql ) => /\b(items|approved_items)\b/.test( sql ) ), queries.join( "\n" ) );
         assert.equal( new Set( queries ).size, queries.length, queries.join( "\n" ) );
         assert.equal( await releaseOverview( db(), "no-such-release" ), null );
+    } );
+
+    // The studio's list of releases says how many comments the last round has, and its release screen names the spec of every version a
+    // round held or a comment is on: a version withdrawn since is no longer among the release's versions, which alone said its spec.
+    it( "counts the last round's comments, and names the spec of each version a round held or a comment is on, one withdrawn since included", async () => {
+        const mine = await developing( "e-counted", "module", cleanModule( "e-counted", null ) );
+        const list = await developing( "CL013", "code-list", codeListVersion( "CL013", [ "1", "2" ], null ) );
+        const release = await submitRelease( db(), { versions: [ mine, list ], summary: SUMMARY, actor: ACTOR, now: NOW } );
+        const counted = async () => ( await listReleases( db() ) ).find( ( one ) => one.id === release ).round;
+        assert.deepEqual( [ ( await counted() ).number, ( await counted() ).comments ], [ 1, 0 ], "none while under review" );
+        await returnRelease( db(), release, { comments: [ { text: "Към изданието." }, { version: list, text: "Към списъка." } ], actor: APPROVER, now: NOW } );
+        assert.deepEqual( [ ( await counted() ).decision, ( await counted() ).comments ], [ "returned", 2 ] );
+        await withdrawVersion( db(), list, BY_EDITOR );
+        for ( const read of [ releaseOverview, loadRelease ] ) {
+            const [ round ] = ( await read( db(), release ) ).rounds;
+            assert.deepEqual( round.versions.map( ( one ) => [ one.version, one.spec ] ).sort(), [ [ mine, "e-counted" ], [ list, "CL013" ] ].sort(), read.name );
+            assert.deepEqual( round.comments.map( ( one ) => [ one.version, one.spec ] ), [ [ null, null ], [ list, "CL013" ] ], read.name );
+        }
+        assert.deepEqual( ( await releaseOverview( db(), release ) ).versions.map( ( one ) => one.spec ), [ "e-counted" ], "the list has left the release" );
+        await db().run( "UPDATE releases SET status = 'abandoned' WHERE id = ?", [ release ] );
     } );
 
     it( "counts a version's blocking and warning anomalies in the overview", async () => {

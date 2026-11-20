@@ -175,21 +175,38 @@ module.exports.requireSpecOf = ( session, spec ) => {
 };
 
 /**
- * Refuses a limited editor for a release that holds a version of a spec outside their limit: a submission moves every
- * version of the release at once, so being the editor of one of them is not being the editor of the release. A release
- * with no version is refused for a limited editor, since nothing shows it to be theirs.
+ * Whether a session acts on a release as its editor: an editor of every spec on any release, and a limited editor on one whose
+ * every spec is theirs. A submission moves every version of the release at once, so being the editor of one of them is not
+ * being the editor of the release. A release with no version is not a limited editor's, since nothing shows it to be theirs.
+ * A screen asks it to offer an action; `requireReleaseOf` refuses by it.
  *
  * @method
  * @param {Object} session
- * @param {{versions: Array<{spec: string}>}} release As `loadRelease` returns it.
+ * @param {{versions: Array<{spec: string}>}} release As `loadRelease` or `releaseOverview` returns it.
+ * @returns {boolean}
+ * @public
+ */
+module.exports.editsRelease = ( session, release ) => {
+    if ( !module.exports.isEditor( rolesOf( session ) ) ) {
+        return false;
+    }
+    const specs = module.exports.editorSpecsOf( session );
+    return specs === null || ( release.versions.length > 0 && release.versions.every( ( version ) => specs.includes( version.spec ) ) );
+};
+
+/**
+ * Refuses anyone who does not act on a release as its editor (`editsRelease`).
+ *
+ * @method
+ * @param {Object} session
+ * @param {{versions: Array<{spec: string}>}} release As `loadRelease` or `releaseOverview` returns it.
  * @returns {void}
  * @throws {TiException} `E_SEC_UNAUTHORIZED_ACCESS` (403).
  * @public
  */
 module.exports.requireReleaseOf = ( session, release ) => {
     module.exports.requireEditor( session );
-    const specs = module.exports.editorSpecsOf( session );
-    if ( specs !== null && ( release.versions.length === 0 || !release.versions.every( ( version ) => specs.includes( version.spec ) ) ) ) {
+    if ( !module.exports.editsRelease( session, release ) ) {
         throw forbidden();
     }
 };
@@ -203,20 +220,30 @@ const readsAll = ( session ) => {
 
 /**
  * Whether a session may see a release: a reader, an approver or an editor of every spec sees every one; a limited editor
- * sees one only when every spec in it is theirs, as a release is submitted whole.
+ * sees one only when every spec in it is theirs, as a release is submitted whole. A release with no version shows nobody's
+ * spec, and a limited editor sees one only when they submitted its last round: a withdrawal that empties a release abandons
+ * it, and its submitter would otherwise lose sight of what they sent.
  *
  * @method
  * @param {Object} session
  * @param {{versions: Array<{spec: string}>}} release As `loadRelease` or `listReleases` returns it.
+ * @param {{submittedBy?: string|null}} [round] Who submitted its last round, as stored: the person's key.
  * @returns {boolean}
  * @public
  */
-module.exports.canSeeRelease = ( session, release ) => {
+module.exports.canSeeRelease = ( session, release, { submittedBy = null } = {} ) => {
     if ( readsAll( session ) ) {
         return true;
     }
     const specs = module.exports.editorSpecsOf( session );
-    return specs !== null && release.versions.length > 0 && release.versions.every( ( version ) => specs.includes( version.spec ) );
+    if ( specs === null || !module.exports.isEditor( rolesOf( session ) ) ) {
+        return false;
+    }
+    if ( release.versions.length > 0 ) {
+        return release.versions.every( ( version ) => specs.includes( version.spec ) );
+    }
+    const key = session.studio && session.studio.key;
+    return typeof key === "string" && key !== "" && submittedBy === key;
 };
 
 /**

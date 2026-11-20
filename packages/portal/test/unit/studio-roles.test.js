@@ -22,7 +22,8 @@
 const { describe, it } = require( "node:test" );
 const assert = require( "node:assert/strict" );
 const exceptions = require( "@ti-engine/core/exceptions" );
-const { ADMIN_ROLES, SESSION_ROLE, STAFF_ROLES, canSeeRelease, canSeeSpec, editorSpecsOf, isEditor, isStudioAdmin, requireEditor, requireReleaseOf, requireSpecOf, sessionRolesOf } = require( "#studio/roles" );
+const { ADMIN_ROLES, SESSION_ROLE, STAFF_ROLES, canSeeRelease, canSeeSpec, editorSpecsOf, editsRelease, isEditor, isStudioAdmin, requireEditor, requireReleaseOf, requireSpecOf,
+    sessionRolesOf } = require( "#studio/roles" );
 
 // The synthetic identities of plan 9a's tests (test/support/staff.js), as the session holds them once their grants are read.
 const IDENTITIES = Object.freeze( {
@@ -154,5 +155,42 @@ describe( "The studio's roles", () => {
         refused( () => requireReleaseOf( both, mixed ) );
         // The specs without the role grant no sight.
         assert.equal( canSeeSpec( { user: { roles: [] }, studio: { key: "local:ana", editorSpecs: [ "CL009" ] } }, "CL009" ), false );
+    } );
+
+    // A withdrawal that empties a release abandons it, and then no spec in it shows it to be anyone's (plan 9b, Task 8).
+    it( "shows a limited editor an empty release whose last round they submitted, and no other", () => {
+        const limited = sessionOf( "editor-cl009" );
+        assert.equal( canSeeRelease( limited, release(), { submittedBy: "local:editor-cl009" } ), true, "their own, emptied" );
+        assert.equal( canSeeRelease( limited, release(), { submittedBy: "local:editor" } ), false, "another's, emptied" );
+        assert.equal( canSeeRelease( limited, release() ), false, "no submitter known" );
+        assert.equal( canSeeRelease( limited, release( "CL009", "e-Prescription" ), { submittedBy: "local:editor-cl009" } ), false, "theirs, but holding another's spec" );
+        // The role is what counts, never the specs or the key left on the session.
+        const unroled = { user: { roles: [] }, studio: { key: "local:editor-cl009", editorSpecs: [ "CL009" ] } };
+        assert.equal( canSeeRelease( unroled, release(), { submittedBy: "local:editor-cl009" } ), false );
+        const keyless = { user: { roles: [ "studio:editor" ] }, studio: { key: "", editorSpecs: [ "CL009" ] } };
+        assert.equal( canSeeRelease( keyless, release(), { submittedBy: "" } ), false );
+    } );
+
+    it( "says whether a session acts on a release as its editor, as requireReleaseOf refuses", () => {
+        const table = [
+            [ "editor", release( "CL009", "e-Prescription" ), true ],
+            [ "editor", release(), true ],
+            [ "editor-cl009", release( "CL009" ), true ],
+            [ "editor-cl009", release( "CL009", "e-Prescription" ), false ],
+            [ "editor-cl009", release(), false ],
+            [ "reader", release( "CL009" ), false ],
+            [ "approver", release( "CL009" ), false ],
+            [ "admin", release( "CL009" ), false ],
+            [ "nobody", release( "CL009" ), false ]
+        ];
+        for ( const [ name, one, expected ] of table ) {
+            assert.equal( editsRelease( sessionOf( name ), one ), expected, `${ name } ${ one.versions.map( ( version ) => version.spec ).join( "+" ) }` );
+            if ( expected ) {
+                requireReleaseOf( sessionOf( name ), one );
+            } else {
+                refused( () => requireReleaseOf( sessionOf( name ), one ) );
+            }
+        }
+        assert.equal( editsRelease( null, release( "CL009" ) ), false );
     } );
 } );

@@ -1,8 +1,9 @@
 <!--
     Development (editors, readers and approvers, plan 9b): the development versions a person may see, and one version's
     anomalies and changelog. An editor of the version's spec corrects the changelog's texts, category and dropped marks in
-    place and saves them in one request. The fragment's roles gate this HTML; /app/development, /app/development-version and
-    /app/changelog-save check the role, and the spec, again themselves. Alpine runs in CSP mode, so tiStudioDevelopment
+    place and saves them in one request, and submits the versions they may submit as one release. The fragment's roles gate
+    this HTML; /app/development, /app/development-version, /app/changelog-save and /app/release-submit check the role, and the
+    spec, again themselves. Alpine runs in CSP mode, so tiStudioDevelopment
     shapes every line and does every comparison; the template reads plain properties and calls its methods. Every value is
     shown by x-text, never as markup: a change's text and an anomaly's message come from uploads. A state is said in words
     (a mark beside the entry), never by colour alone (WCAG 1.4.1).
@@ -57,12 +58,59 @@
                                     <td x-text="one.anomaliesText"></td>
                                     <td x-text="one.uploadText"></td>
                                     <td>
-                                        <button type="button" class="ti-btn sm" x-bind:aria-label="one.openText" @click="open( one.spec )" x-text-label="studio.development.open">Open</button>
+                                        <button type="button" class="ti-btn sm" x-bind:aria-label="one.openText" x-bind:disabled="isSaving()" @click="open( one.spec )" x-text-label="studio.development.open">Open</button>
                                     </td>
                                 </tr>
                             </template>
                         </tbody>
                     </table>
+                </section>
+            </template>
+
+            <!-- Submitting (design §6.3, after the changelog): the development versions the editor may submit now, chosen together as one
+                 release, and its summary in both languages. /app/release-submit checks the role, every spec and the summary again itself.
+                 A refusal lists every reason, each on its version, and keeps what was chosen and typed. -->
+            <template x-if="isSubmitter()">
+                <section id="ti-development-submit-form" class="ti-panel" aria-labelledby="ti-development-submit-title">
+                    <h2 id="ti-development-submit-title" x-text-label="studio.development.submit-title">Submit for review</h2>
+                    <p id="ti-development-submit-hint" x-text-label="studio.development.submit-hint">Choose the development versions that go to review together as one release, and write its summary in both languages.</p>
+                    <template x-if="hasNoCandidates()">
+                        <p id="ti-development-submit-none" x-text-label="studio.development.submit-none">None of your development versions can be submitted now. Open one to see why.</p>
+                    </template>
+                    <template x-if="hasCandidates()">
+                        <div>
+                            <fieldset>
+                                <legend x-text-label="studio.development.submit-versions">Development versions you may submit</legend>
+                                <template x-for="one in candidates" x-bind:key="one.version">
+                                    <div>
+                                        <input type="checkbox" x-bind:id="one.inputId" x-bind:name="one.inputId" x-bind:data-spec="one.spec" x-bind:checked="one.checked" x-bind:disabled="isSaving()" @change="setCandidate( one.version, $event.target.checked )"/>
+                                        <label x-bind:for="one.inputId" x-text="one.specText"></label>
+                                    </div>
+                                </template>
+                            </fieldset>
+                            <div>
+                                <label for="ti-development-summary-bg" x-text-label="studio.development.summary-bg">Summary in Bulgarian</label>
+                                <textarea id="ti-development-summary-bg" name="ti-development-summary-bg" lang="bg" rows="3" x-bind:disabled="isSaving()" x-bind:value="summaryBg" @input="setSummary( 'bg', $event.target.value )"></textarea>
+                            </div>
+                            <div>
+                                <label for="ti-development-summary-en" x-text-label="studio.development.summary-en">Summary in English</label>
+                                <textarea id="ti-development-summary-en" name="ti-development-summary-en" lang="en" rows="3" x-bind:disabled="isSaving()" x-bind:value="summaryEn" @input="setSummary( 'en', $event.target.value )"></textarea>
+                            </div>
+                            <button type="button" id="ti-development-submit-button" class="ti-btn primary" aria-describedby="ti-development-submit-hint" x-bind:disabled="cannotSubmit()" @click="submit()" x-text-label="studio.development.submit">Submit for review</button>
+                        </div>
+                    </template>
+                    <!-- Focus comes here on a refusal, so it can take it. -->
+                    <template x-if="hasSubmitRefusal()">
+                        <div id="ti-development-submit-refused" tabindex="-1">
+                            <h3 x-text-label="studio.development.submit-refused">The submission was refused</h3>
+                            <p x-text="submitRefusal"></p>
+                            <ul id="ti-development-submit-reasons">
+                                <template x-for="one in submitReasons" x-bind:key="one.id">
+                                    <li x-text="one.text"></li>
+                                </template>
+                            </ul>
+                        </div>
+                    </template>
                 </section>
             </template>
         </div>

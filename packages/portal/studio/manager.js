@@ -30,12 +30,16 @@ const context = require( "#studio/context" );
 const { developmentVersionView, developmentView, saveChangelog } = require( "#studio/development" );
 const { announceWindow, changeStatus, environmentView, withdrawWindow } = require( "#studio/environment" );
 const { changeGrants, peopleView } = require( "#studio/people" );
+const { releaseView, releasesView, resubmitRelease, submitVersions, withdrawFromRelease } = require( "#studio/releases" );
 const { ADMIN_ROLES, SESSION_ROLE, STAFF_ROLES, isEditor, isStudioAdmin, readsDevelopment } = require( "#studio/roles" );
 const { saveSettings, settingsView } = require( "#studio/settings" );
 const { uploadSpecsView } = require( "#studio/upload" );
 
-// The sidebar entry each screen lights.
-const SIDEBAR_ENTRY = Object.freeze( { dashboard: "home", development: "development", upload: "upload", people: "people", settings: "settings", "environment-status": "environment-status" } );
+// The sidebar entry each screen lights: a release lights the list it was opened from.
+const SIDEBAR_ENTRY = Object.freeze( { dashboard: "home", releases: "releases", release: "releases", development: "development", upload: "upload", people: "people",
+    settings: "settings", "environment-status": "environment-status" } );
+// Who reads releases: the roles that read development versions, as design §5.2 gives both to a reader and an editor.
+const READER_ROLES = Object.freeze( [ SESSION_ROLE.editor, SESSION_ROLE.reader, SESSION_ROLE.approver ] );
 
 /**
  * The studio. Its screens come with the tasks that build them; until then it is the framework's shell, its sign-in and
@@ -54,8 +58,11 @@ class StudioManager extends TiWebAppManager {
      */
     constructor() {
         super( "studio" );
+        // Gates the HTML only: `releases`, `release` and the editor's services on them check the role, and the release's specs, themselves.
+        this.addFragment( "releases", { title: "Releases", path: "fragments/frame-releases.html", roles: READER_ROLES } );
+        this.addFragment( "release", { title: "Release", path: "fragments/frame-release.html", roles: READER_ROLES } );
         // Gates the HTML only: `development`, `development-version` and `changelog-save` check the role, and the spec, themselves.
-        this.addFragment( "development", { title: "Development", path: "fragments/frame-development.html", roles: [ SESSION_ROLE.editor, SESSION_ROLE.reader, SESSION_ROLE.approver ] } );
+        this.addFragment( "development", { title: "Development", path: "fragments/frame-development.html", roles: READER_ROLES } );
         // Gates the HTML only: `upload-specs` and the upload route check the role, and the editor's specs, themselves.
         this.addFragment( "upload", { title: "Upload", path: "fragments/frame-upload.html", roles: [ SESSION_ROLE.editor ] } );
         // Gates the HTML only: `people` as data and `people-grants` as a service check the role themselves (#studio/people).
@@ -96,7 +103,8 @@ class StudioManager extends TiWebAppManager {
 
     /**
      * Answers the studio's own views and the framework's: `studio-home` is the landing screen's data, `upload-specs` the
-     * Upload screen's, `development` and `development-version` the Development screen's, and `config` is the framework's
+     * Upload screen's, `development` and `development-version` the Development screen's, `releases` the Releases screen's and
+     * `release` (`?id=`) one release's, and `config` is the framework's
      * answer with a `studio` block that says whether the person is an admin, an editor or a reader of development versions,
      * which the sidebar reads to show their entries. Every other view is the framework's.
      *
@@ -131,6 +139,12 @@ class StudioManager extends TiWebAppManager {
         if ( view === "development-version" ) {
             return developmentVersionView( context.instance.db, session, options.query && options.query.spec, options.language );
         }
+        if ( view === "releases" ) {
+            return releasesView( context.instance.db, session, options.language );
+        }
+        if ( view === "release" ) {
+            return releaseView( context.instance.db, session, options.query && options.query.id, options.language );
+        }
         if ( view === "people" ) {
             return peopleView( context.instance.db, session, options.language );
         }
@@ -150,8 +164,9 @@ class StudioManager extends TiWebAppManager {
 
     /**
      * Answers the studio's own services: `people-grants` replaces what one person holds, `settings-save` the self-approval setting, and
-     * `status-set`, `maintenance-add` and `maintenance-cancel` the environments' status, and `changelog-save` the corrections to a
-     * development version's changelog. Every other service is the framework's.
+     * `status-set`, `maintenance-add` and `maintenance-cancel` the environments' status, `changelog-save` the corrections to a
+     * development version's changelog, `release-submit` a new release, `release-resubmit` a returned release's next round, and
+     * `version-withdraw` a version out of its release. Every other service is the framework's.
      *
      * @method
      * @param {Object} session
@@ -170,6 +185,11 @@ class StudioManager extends TiWebAppManager {
         if ( service === "changelog-save" ) {
             await saveChangelog( context.instance.db, session, params );
             return {};
+        }
+        // Each checks the editor role, and every spec of the release it acts on, itself; each answers what the screen goes on with.
+        const releaseHandlers = { "release-submit": submitVersions, "release-resubmit": resubmitRelease, "version-withdraw": withdrawFromRelease };
+        if ( Object.hasOwn( releaseHandlers, service ) ) {
+            return releaseHandlers[ service ]( context.instance.db, session, params );
         }
         // Each of these checks the admin role itself: nothing here is gated but by that check.
         const handlers = { "settings-save": saveSettings, "status-set": changeStatus, "maintenance-add": announceWindow, "maintenance-cancel": withdrawWindow };

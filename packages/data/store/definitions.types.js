@@ -122,11 +122,11 @@
  * @property {string|null} decision `approved` or `returned`; `null` while under review.
  * @property {string|null} decidedBy
  * @property {string|null} decidedAt
- * @property {Array<{version: string, contentHash: string|null, changelog: Object[]}>} versions Each version's changelog
- *     as submitted.
- * @property {Array<{id: string, number: number, version: string|null, target: string|null, text: string, author: string,
- *     at: string}>} comments `version` and `target` are `null` for the release as a whole; `target` is an item key or
- *     `changelog:<entry id>`.
+ * @property {Array<{version: string, spec: string, contentHash: string|null, changelog: Object[]}>} versions Each version's
+ *     changelog as submitted, with its spec, which holds for a version withdrawn from the release since.
+ * @property {Array<{id: string, number: number, version: string|null, spec: string|null, target: string|null, text: string,
+ *     author: string, at: string}>} comments `version`, `spec` and `target` are `null` for the release as a whole; `target` is
+ *     an item key or `changelog:<entry id>`.
  */
 
 /**
@@ -165,7 +165,8 @@
  * @property {string} status
  * @property {{bg: string|null, en: string|null}} summary
  * @property {string|null} plannedOn
- * @property {{number: number, submittedBy: string, submittedAt: string, decision: string|null}|null} round The last.
+ * @property {{number: number, submittedBy: string, submittedAt: string, decision: string|null, comments: number}|null} round
+ *     The last, with how many comments it has.
  * @property {Array<{id: string, spec: string, number: string|null, stage: string}>} versions
  */
 

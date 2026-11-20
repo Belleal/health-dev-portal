@@ -333,8 +333,10 @@ module.exports.submitRound = async ( db, releaseId, input ) => {
     } );
 };
 
-const lastRound = async ( db, releaseId ) => db.get( "SELECT round_no, submitted_by, submitted_at, decision, decided_by, decided_at FROM rounds WHERE release_id = ? ORDER BY round_no DESC LIMIT 1",
-    [ releaseId ] );
+// The last round, with its comments counted in the same read: the studio's list of releases says how many there are, and a read
+// per release of the comments themselves would carry their texts for nothing.
+const lastRound = async ( db, releaseId ) => db.get( `SELECT r.round_no, r.submitted_by, r.submitted_at, r.decision, r.decided_by, r.decided_at,
+    ( SELECT COUNT( * ) FROM comments c WHERE c.round_id = r.id ) AS comments FROM rounds r WHERE r.release_id = ? ORDER BY r.round_no DESC LIMIT 1`, [ releaseId ] );
 
 /**
  * Releases for a queue (design record §7.4): the approver's — every release under review — and an editor's — every
@@ -358,7 +360,8 @@ module.exports.listReleases = async ( db, filter = {} ) => {
         }
         const versions = await db.all( "SELECT id, spec_id, number, stage FROM versions WHERE release_id = ?", [ row.id ] );
         releases.push( { id: row.id, status: row.status, summary: { bg: row.summary_bg, en: row.summary_en }, plannedOn: row.planned_on,
-            round: round ? { number: round.round_no, submittedBy: round.submitted_by, submittedAt: round.submitted_at, decision: round.decision } : null,
+            // PostgreSQL gives a count as a bigint, which its driver hands over as text.
+            round: round ? { number: round.round_no, submittedBy: round.submitted_by, submittedAt: round.submitted_at, decision: round.decision, comments: Number( round.comments ) } : null,
             versions: versions.map( ( version ) => ( { id: version.id, spec: version.spec_id, number: version.number, stage: version.stage } ) ) } );
     }
     // Sorted here, never by SQL: the two databases order text differently (design record §3.2).
@@ -367,18 +370,20 @@ module.exports.listReleases = async ( db, filter = {} ) => {
 };
 
 // A release's rounds, each with the changelog it was submitted with and its comments: one read per table, grouped here, so the
-// number of rounds costs nothing more.
+// number of rounds costs nothing more. Each snapshot and each comment on a version names its spec, read with it: a version withdrawn
+// since has left the release's versions, which were the only other place to learn it from.
 const roundsOf = async ( db, releaseId ) => {
     const rounds = await db.all( "SELECT id, round_no, submitted_by, submitted_at, decision, decided_by, decided_at FROM rounds WHERE release_id = ? ORDER BY round_no", [ releaseId ] );
-    const snapshots = await db.all( "SELECT round_id, version_id, content_hash, changelog FROM round_versions WHERE round_id IN ( SELECT id FROM rounds WHERE release_id = ? )", [ releaseId ] );
-    const comments = await db.all( `SELECT id, round_id, comment_no, version_id, target, text, author, created_at FROM comments
-        WHERE round_id IN ( SELECT id FROM rounds WHERE release_id = ? ) ORDER BY comment_no`, [ releaseId ] );
+    const snapshots = await db.all( `SELECT rv.round_id, rv.version_id, v.spec_id, rv.content_hash, rv.changelog FROM round_versions rv JOIN versions v ON v.id = rv.version_id
+        WHERE rv.round_id IN ( SELECT id FROM rounds WHERE release_id = ? )`, [ releaseId ] );
+    const comments = await db.all( `SELECT c.id, c.round_id, c.comment_no, c.version_id, v.spec_id, c.target, c.text, c.author, c.created_at FROM comments c
+        LEFT JOIN versions v ON v.id = c.version_id WHERE c.round_id IN ( SELECT id FROM rounds WHERE release_id = ? ) ORDER BY c.comment_no`, [ releaseId ] );
     return rounds.map( ( round ) => ( { id: round.id, number: round.round_no, submittedBy: round.submitted_by, submittedAt: round.submitted_at, decision: round.decision,
         decidedBy: round.decided_by, decidedAt: round.decided_at,
         versions: snapshots.filter( ( snapshot ) => snapshot.round_id === round.id )
-            .map( ( snapshot ) => ( { version: snapshot.version_id, contentHash: snapshot.content_hash, changelog: JSON.parse( snapshot.changelog ) } ) ),
+            .map( ( snapshot ) => ( { version: snapshot.version_id, spec: snapshot.spec_id, contentHash: snapshot.content_hash, changelog: JSON.parse( snapshot.changelog ) } ) ),
         comments: comments.filter( ( comment ) => comment.round_id === round.id ).map( ( comment ) => ( { id: comment.id, number: comment.comment_no, version: comment.version_id,
-            target: comment.target, text: comment.text, author: comment.author, at: comment.created_at } ) ) } ) );
+            spec: comment.version_id === null ? null : comment.spec_id, target: comment.target, text: comment.text, author: comment.author, at: comment.created_at } ) ) } ) );
 };
 
 const eventsOf = async ( db, releaseId ) => ( await db.all( "SELECT event_no, event, actor, at, version_id, details FROM release_events WHERE release_id = ? ORDER BY event_no", [ releaseId ] ) )
