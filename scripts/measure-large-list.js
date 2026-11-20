@@ -44,8 +44,9 @@
  *   none of the server's;
  * - statements: every all, get and run, and every statement of every batch;
  * - round trips: on PostgreSQL, each statement, and a batch's BEGIN and COMMIT;
- * - batches: the time of every batch together, and the longest, the write transaction, from BEGIN to COMMIT, with its
- *   statements and, on PostgreSQL, its time per round trip;
+ * - batches: the time of every batch together; the longest, the write transaction, from BEGIN to COMMIT, with its
+ *   statements and, on PostgreSQL, its time per round trip; and the next longest, an upload's changelog refresh, with its
+ *   statements;
  * - on PostgreSQL, an estimate of the total over a network that adds 0.5 ms and 1 ms to every round trip: the round
  *   trips times the latency, added to the measured total. A local server is a floor, not a data centre.
  */
@@ -69,16 +70,19 @@ const POSTGRES = process.env.MEASURE_POSTGRES_URL;
 // The network latency the estimates add to each round trip, in milliseconds.
 const LATENCIES = Object.freeze( [ 0.5, 1 ] );
 
-// Which database each scenario starts from: the seed as it is (no development version of CL011), or with one started.
+// Which database each scenario starts from: the seed as it is (no development version of CL011), or with one started; and
+// which upload it reads: the list as downloaded, with Task 4's 800 differences, or with every entry's description changed,
+// which gives the changelog 39,005 new entries.
 const SCENARIOS = Object.freeze( {
-    "check-start": { from: "seed", label: "checkUpload, no development version, unchanged" },
-    "load-start": { from: "seed", label: "loadUpload, no development version (starts one), unchanged" },
-    "start": { from: "seed", label: "startDevelopment" },
-    "check": { from: "developed", label: "checkUpload, development version, unchanged" },
-    "load": { from: "developed", label: "loadUpload, development version, unchanged" },
-    "check-800": { from: "developed", label: "checkUpload, development version, 800 differences" },
-    "load-800": { from: "developed", label: "loadUpload, development version, 800 differences" },
-    "edit": { from: "developed", label: "applyEdits, one entry" }
+    "check-start": { from: "seed", upload: "unchanged", label: "checkUpload, no development version, unchanged" },
+    "load-start": { from: "seed", upload: "unchanged", label: "loadUpload, no development version (starts one), unchanged" },
+    "start": { from: "seed", upload: "unchanged", label: "startDevelopment" },
+    "check": { from: "developed", upload: "unchanged", label: "checkUpload, development version, unchanged" },
+    "load": { from: "developed", upload: "unchanged", label: "loadUpload, development version, unchanged" },
+    "check-800": { from: "developed", upload: "edited", label: "checkUpload, development version, 800 differences" },
+    "load-800": { from: "developed", upload: "edited", label: "loadUpload, development version, 800 differences" },
+    "load-all": { from: "developed", upload: "changed", label: "loadUpload, development version, every entry changed" },
+    "edit": { from: "developed", upload: "unchanged", label: "applyEdits, one entry" }
 } );
 
 const data = ( name ) => require( `@health-dev-portal/data/${ name }` );
@@ -178,9 +182,9 @@ const copyOf = async ( directory, from, name ) => {
 
 // The database as the call sees it, counting what it sends. Each all, get and run is one statement and one round trip; a
 // batch is its statements, and on PostgreSQL each is a round trip of its own, as are its BEGIN and COMMIT. A batch is
-// timed whole, as the transaction it is.
+// timed whole, as the transaction it is, and the two longest are kept: an upload's write, and its changelog's refresh.
 const counting = ( db ) => {
-    const counts = { statements: 0, roundTrips: 0, batchMs: 0, longestBatchMs: 0, longestBatchStatements: 0 };
+    const counts = { statements: 0, roundTrips: 0, batchMs: 0, longestBatchMs: 0, longestBatchStatements: 0, nextBatchMs: 0, nextBatchStatements: 0 };
     const single = ( method ) => ( sql, params ) => {
         counts.statements += 1;
         counts.roundTrips += 1;
@@ -203,8 +207,13 @@ const counting = ( db ) => {
                     counts.roundTrips += statements.length + 2;
                     counts.batchMs += ms;
                     if ( ms > counts.longestBatchMs ) {
+                        counts.nextBatchMs = counts.longestBatchMs;
+                        counts.nextBatchStatements = counts.longestBatchStatements;
                         counts.longestBatchMs = ms;
                         counts.longestBatchStatements = statements.length;
+                    } else if ( ms > counts.nextBatchMs ) {
+                        counts.nextBatchMs = ms;
+                        counts.nextBatchStatements = statements.length;
                     }
                 }
             },
@@ -217,7 +226,7 @@ const counting = ( db ) => {
 const runScenario = async ( name, directory, prefix ) => {
     const { checkUpload, loadUpload, startDevelopment } = data( "development" );
     const { applyEdits } = data( "editing" );
-    const read = v8.deserialize( fs.readFileSync( path.join( directory, name.endsWith( "-800" ) ? "edited.bin" : "unchanged.bin" ) ) );
+    const read = v8.deserialize( fs.readFileSync( path.join( directory, `${ SCENARIOS[ name ].upload }.bin` ) ) );
     const edit = JSON.parse( fs.readFileSync( path.join( directory, "edit.json" ), "utf8" ) );
     const sampler = await startSampler();
     for ( const round of [ "cold", "warm" ] ) {
@@ -232,6 +241,7 @@ const runScenario = async ( name, directory, prefix ) => {
             "load": () => loadUpload( db, STORE, SPEC, read, { ...BY, file: FILE } ),
             "check-800": () => checkUpload( db, STORE, SPEC, read ),
             "load-800": () => loadUpload( db, STORE, SPEC, read, { ...BY, file: FILE } ),
+            "load-all": () => loadUpload( db, STORE, SPEC, read, { ...BY, file: FILE } ),
             "edit": () => applyEdits( db, STORE, edit.version, [ edit.edit ], BY )
         }[ name ];
         global.gc();
@@ -248,7 +258,8 @@ const runScenario = async ( name, directory, prefix ) => {
         const outcome = result && result.changes ? { changes: result.changes } : {};
         process.stdout.write( `${ JSON.stringify( { scenario: name, round: round, totalMs: totalMs, ...probe, rssBeforeMb: rssBefore, peakRssMb: peakRssMb,
             statements: counts.statements, roundTrips: counts.roundTrips, batchMs: Math.round( counts.batchMs ), longestBatchMs: Math.round( counts.longestBatchMs ),
-            longestBatchStatements: counts.longestBatchStatements, ...outcome } ) }\n` );
+            longestBatchStatements: counts.longestBatchStatements, nextBatchMs: Math.round( counts.nextBatchMs ), nextBatchStatements: counts.nextBatchStatements,
+            ...outcome } ) }\n` );
     }
     await sampler.stop();
 };
@@ -295,6 +306,12 @@ const prepare = async ( directory, prefix ) => {
         edited.list.entries.push( { ...edited.list.entries[ i ], key: `ZZ${ i }` } );
     }
     fs.writeFileSync( path.join( directory, "edited.bin" ), v8.serialize( await readUpload( Buffer.from( codeListCsv( edited ) ), options ) ) );
+    // Every entry's Bulgarian description changed: a difference per entry, so 39,005 new changelog entries.
+    const changed = structuredClone( content );
+    changed.list.entries.forEach( ( one, i ) => {
+        one.description.bg = `Променено ${ i }`;
+    } );
+    fs.writeFileSync( path.join( directory, "changed.bin" ), v8.serialize( await readUpload( Buffer.from( codeListCsv( changed ) ), options ) ) );
     const version = await startDevelopment( db, STORE, SPEC );
     // One entry in the middle of the list, its Bulgarian description changed.
     const row = ( await loadItems( db, version ) ).filter( ( item ) => item.kind === "entry" )[ 20000 ];
@@ -313,7 +330,7 @@ const child = ( args, extra = [] ) => childProcess.execFileSync( process.execPat
 
 // What a run reports, field by field; the medians are taken of each.
 const FIELDS = Object.freeze( [ "totalMs", "longestMs", "turns", "rssBeforeMb", "peakRssMb", "statements", "roundTrips", "batchMs", "longestBatchMs",
-    "longestBatchStatements" ] );
+    "longestBatchStatements", "nextBatchMs", "nextBatchStatements" ] );
 
 // Each column's heading, width and value. Round trips, their time and the estimates are PostgreSQL's alone: SQLite runs in
 // the process, with none.
@@ -327,6 +344,8 @@ const COLUMNS = Object.freeze( [
     [ "batches ms", 11, ( result ) => result.batchMs ],
     [ "longest batch", 14, ( result ) => `${ result.longestBatchMs } ms` ],
     [ "of statements", 14, ( result ) => result.longestBatchStatements ],
+    [ "next batch", 11, ( result ) => `${ result.nextBatchMs } ms` ],
+    [ "of statements", 14, ( result ) => result.nextBatchStatements ],
     ...( POSTGRES ? [
         [ "round trips", 12, ( result ) => result.roundTrips ],
         [ "ms per trip", 12, ( result ) => ( result.longestBatchMs / ( result.longestBatchStatements + 2 ) ).toFixed( 3 ) ],

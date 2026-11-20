@@ -21,8 +21,10 @@
  * version whose base is the production one.
  */
 
+const crypto = require( "node:crypto" );
 const { before, describe, it } = require( "node:test" );
 const assert = require( "node:assert/strict" );
+const { compareContents } = require( "@health-dev-portal/spec-model/differences" );
 const { migrateSchema } = require( "#schema" );
 const { ensureSpec, freezeVersion, loadItems, storeContent, storeVersion } = require( "#versions" );
 const { memoryStore } = require( "#files" );
@@ -150,6 +152,25 @@ eachDatabase( "Live changelog", ( db ) => {
             await storeContent( db(), version, described, [] );
             await refreshChangelog( interleaved( db(), () => refreshChangelog( db(), version ) ), version );
             assert.equal( ( await entriesFor( id, DESCRIBED ) ).length, 1 );
+        } );
+
+        // ON CONFLICT DO NOTHING skips a difference another refresh entered meanwhile, and a skipped insert takes no place.
+        // The new entries now go several to a statement, each placed in the statement itself: one numbered by its row in the
+        // statement alone would follow a skipped one with a gap (plan 9b, Task 4c).
+        it( "places the entries after a difference another refresh entered meanwhile with no gap", async () => {
+            const { id, version, plain } = await fresh();
+            const changed = structuredClone( plain );
+            changed.messages[ 0 ].elements[ 0 ].children[ 0 ].description = { bg: "ново", en: null };
+            changed.messages[ 0 ].elements[ 0 ].children[ 2 ].description = { bg: "ново", en: null };
+            changed.dictionary[ 0 ].description = { bg: "ново", en: null };
+            await storeContent( db(), version, changed, [] );
+            const keys = compareContents( "module", { ...moduleVersion( "1.0.0" ), spec: id }, changed ).map( ( difference ) => difference.key );
+            assert.equal( keys.length, 3 );
+            // The first, entered at place 7 as another refresh would enter it, between this refresh's read and its batch.
+            await refreshChangelog( interleaved( db(), () => db().batch( [ { sql: `INSERT INTO changelog_entries ( id, version_id, position_no, category, origin, difference_key )
+                VALUES ( ?, ?, 7, 'non-breaking', 'detected', ? )`, params: [ crypto.randomUUID(), version, keys[ 0 ] ] } ] ) ), version );
+            const entries = ( await loadChangelog( db(), id ) )[ 0 ].entries.filter( ( entry ) => entry.difference_key !== null );
+            assert.deepEqual( entries.map( ( entry ) => [ entry.difference_key, entry.position_no ] ), keys.map( ( key, index ) => [ key, 7 + index ] ) );
         } );
 
         // The edit was written; throwing told the caller it was not, and a retry inserted twice. Every write refreshes in

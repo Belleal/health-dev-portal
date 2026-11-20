@@ -28,12 +28,13 @@ const { before, it } = require( "node:test" );
 const assert = require( "node:assert/strict" );
 const { readUpload } = require( "@health-dev-portal/importer/upload" );
 const { codeListCsv } = require( "@health-dev-portal/spec-model/downloads" );
+const { loadEntries, refreshChangelog } = require( "#changelog" );
 const { MAX_PARAMETERS } = require( "#database" );
 const { startDevelopment, loadUpload } = require( "#development" );
 const { applyEdits } = require( "#editing" );
 const { memoryStore } = require( "#files" );
 const { migrateSchema } = require( "#schema" );
-const { ensureSpec, loadItems, storeVersion } = require( "#versions" );
+const { ensureSpec, loadItems, storeContent, storeVersion } = require( "#versions" );
 const { eachDatabase } = require( "./support/databases" );
 const { BY_EDITOR } = require( "./support/lifecycle" );
 const { codeListVersion } = require( "./support/models" );
@@ -43,6 +44,15 @@ const FILE = Object.freeze( { name: "list.csv", size: 1, sha256: "ab".repeat( 32
 // The rows one statement writing items carries: nine values each (version, number, kind, identity, parent, place, data,
 // hash and revision) under the bound-parameter limit.
 const ROWS_PER_STATEMENT = Math.floor( MAX_PARAMETERS / 9 );
+// The new changelog entries one statement carries: the k-th binds twelve values, and the version and key of each of the
+// k - 1 before it once more, so r of them bind 12r + r(r - 1).
+const ENTRIES_PER_STATEMENT = ( () => {
+    let rows = 1;
+    while ( 12 * ( rows + 1 ) + ( rows + 1 ) * rows <= MAX_PARAMETERS ) {
+        rows += 1;
+    }
+    return rows;
+} )();
 const keys = ( size ) => Array.from( { length: size }, ( _, index ) => `K${ String( index ).padStart( 5, "0" ) }` );
 
 // The database as the code under test sees it, counting how often each version's rows are read whole, and every statement
@@ -173,6 +183,29 @@ eachDatabase( "A large list", ( db ) => {
         const [ small, large ] = SIZES;
         assert.ok( sent.get( large ) - sent.get( small ) <= ( large - small ) / ROWS_PER_STATEMENT + 1,
             `${ sent.get( small ) } statements for ${ small } entries, ${ sent.get( large ) } for ${ large }` );
+    } );
+
+    // The changelog's refresh is a write transaction too. It sent one INSERT per new difference: a CL011 upload's 800 took
+    // about 1 s on PostgreSQL, and a change to every entry sent 39,005, 49 to 51 s (plan 9b, Task 4c).
+    it( "a refresh of a whole list's changelog sends its new entries many to a statement, not one each", async () => {
+        const sent = new Map();
+        for ( const size of SIZES ) {
+            const spec = `CL7${ String( size ).slice( 0, 2 ) }`;
+            await ensureSpec( db(), spec, "code-list" );
+            const content = codeListVersion( spec, keys( size ) );
+            await storeVersion( db(), { spec: spec, kind: "code-list", number: "1.5.33", stage: "production", content: content, frozen: true } );
+            const development = await startDevelopment( db(), store, spec );
+            // Every entry's description changed, written without its refresh: one new difference per entry.
+            await storeContent( db(), development, { ...content, version: null, list: { ...content.list, entries: content.list.entries.map( ( entry ) => ( { ...entry,
+                description: { ...entry.description, bg: `${ entry.description.bg } (ново)` } } ) ) } }, [] );
+            sent.set( size, ( await tally( db(), ( seen ) => refreshChangelog( seen, development ) ) ).statements );
+            // Each entered once, in place after place, as one statement each entered them.
+            const entered = ( await loadEntries( db(), development ) ).filter( ( entry ) => entry.difference_key !== null );
+            assert.deepEqual( entered.map( ( entry ) => entry.position_no ), Array.from( { length: size }, ( _, index ) => index ), `the ${ size } entries' places` );
+        }
+        const [ small, large ] = SIZES;
+        assert.ok( sent.get( large ) - sent.get( small ) <= ( large - small ) / ENTRIES_PER_STATEMENT + 1,
+            `${ sent.get( small ) } statements for ${ small } new entries, ${ sent.get( large ) } for ${ large }` );
     } );
 
     it( "grows no faster than the list: twice the entries, twice the work", async () => {

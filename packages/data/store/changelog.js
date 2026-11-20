@@ -16,7 +16,7 @@
  */
 
 const crypto = require( "node:crypto" );
-const { ConstraintError, insertStatements } = require( "#database" );
+const { ConstraintError, MAX_PARAMETERS, insertStatements } = require( "#database" );
 const { guardStatements, reviewStatement, staleStatement } = require( "#schema" );
 const { readContent } = require( "#targets" );
 const { FrozenVersionError, UnderReviewError, editLogStatement, findVersion, loadVersion, storeVersion } = require( "#versions" );
@@ -40,6 +40,58 @@ const insertEntry = ( versionId, entry ) => ( {
         ON CONFLICT DO NOTHING`,
     params: [ entry.id, versionId, entry.category, entry.origin, entry.target, entry.identity, entry.before, entry.after, entry.textBg, entry.textEn, entry.key, versionId ]
 } );
+
+// The new entries one statement carries: the k-th binds twelve values, and the version and key of each of the k - 1 before
+// it once more, so r of them bind 12r + r(r - 1). Five, at 100.
+const NEW_PER_STATEMENT = ( () => {
+    let rows = 1;
+    while ( 12 * ( rows + 1 ) + ( rows + 1 ) * rows <= MAX_PARAMETERS ) {
+        rows += 1;
+    }
+    return rows;
+} )();
+
+// A refresh's new entries, several to a statement, each placed as `insertEntry` places it. One INSERT each made the refresh
+// of a CL011 upload's 800 new differences a batch of about 1 s on PostgreSQL, and of a change to every entry 39,005
+// statements and 49 to 51 s; five to a statement, 0.36 s and 17 to 18 s (plan 9b, Task 4c).
+//
+// Row k goes k places after the version's last, less the earlier rows of its statement whose difference already has an
+// entry: ON CONFLICT DO NOTHING skips those, and a skipped insert takes no place. Both are counted in the statement itself,
+// under the batch's lock, never from a read before it. A database that computes every row against the table as it stood
+// before the statement (PostgreSQL), and one that computes each after the rows before it went in, give the same places:
+// whatever an earlier row added to the last place, it added to the count too. Measured identical to one INSERT each, on
+// both databases, with entries already there at a statement's start, middle and end; a plain last place plus one per row
+// gave every row of a statement the same place on both.
+//
+// Each earlier key is counted by an equality on the whole of the one-per-difference index, which both databases answer
+// from it. Counted by one `difference_key IN ( … )`, PostgreSQL, its statistics taken before the batch, read every entry
+// the version had so far through the place index instead, once per row: CL011's 39,005 new entries took 147 to 150 s.
+const newEntryStatements = ( versionId, entries ) => {
+    // A difference named twice is entered once: the second insert's conflict with the first skipped it.
+    const once = [];
+    const seen = new Set();
+    for ( const entry of entries ) {
+        if ( !seen.has( entry.key ) ) {
+            seen.add( entry.key );
+            once.push( entry );
+        }
+    }
+    const statements = [];
+    for ( let start = 0; start < once.length; start += NEW_PER_STATEMENT ) {
+        const chunk = once.slice( start, start + NEW_PER_STATEMENT );
+        const params = [];
+        const rows = chunk.map( ( entry, index ) => {
+            const earlier = chunk.slice( 0, index );
+            const skipped = earlier.map( () => " - ( SELECT COUNT( * ) FROM changelog_entries WHERE version_id = ? AND difference_key = ? )" ).join( "" );
+            params.push( entry.id, versionId, versionId, ...earlier.flatMap( ( one ) => [ versionId, one.key ] ), entry.category, entry.origin, entry.target, entry.identity,
+                entry.before, entry.after, entry.textBg, entry.textEn, entry.key );
+            return `( ?, ?, ( SELECT COALESCE( MAX( position_no ), -1 ) FROM changelog_entries WHERE version_id = ? ) + ${ index + 1 }${ skipped }, ?, ?, ?, ?, ?, ?, ?, ?, ? )`;
+        } );
+        statements.push( { sql: `INSERT INTO changelog_entries ( id, version_id, position_no, category, origin, target_kind, target_identity, before_value, after_value, text_bg,
+            text_en, difference_key ) VALUES ${ rows.join( ", " ) } ON CONFLICT DO NOTHING`, params: params } );
+    }
+    return statements;
+};
 
 // An editor's change to a detected entry makes it theirs (plan 6a, decision 9), in the statement itself: read first, a
 // refresh in between could delete the detected entry and the change land on nothing.
@@ -94,6 +146,7 @@ const entryWrite = async ( db, entryId, set, params ) => {
 // The statements that make a version's difference entries match its differences (plan 6a, decision 9).
 const reconcile = ( versionId, differences, entries ) => {
     const byKey = new Map( entries.map( ( entry ) => [ entry.difference_key, entry ] ) );
+    const added = [];
     const statements = [];
     const counts = { added: 0, updated: 0, removed: 0, flagged: 0 };
     for ( const difference of differences ) {
@@ -101,8 +154,8 @@ const reconcile = ( versionId, differences, entries ) => {
         const after = asJson( difference.after );
         const entry = byKey.get( difference.key );
         if ( !entry ) {
-            statements.push( insertEntry( versionId, { id: crypto.randomUUID(), category: difference.category, origin: CHANGE_ORIGIN.DETECTED, target: difference.target,
-                identity: difference.identity, before: before, after: after, textBg: null, textEn: null, key: difference.key } ) );
+            added.push( { id: crypto.randomUUID(), category: difference.category, origin: CHANGE_ORIGIN.DETECTED, target: difference.target, identity: difference.identity,
+                before: before, after: after, textBg: null, textEn: null, key: difference.key } );
             counts.added += 1;
             continue;
         }
@@ -130,7 +183,9 @@ const reconcile = ( versionId, differences, entries ) => {
             counts.flagged += entry.origin === CHANGE_ORIGIN.DETECTED ? 0 : 1;
         }
     }
-    return { statements: statements, counts: counts };
+    // The new entries go first, as they did among the updates, which move no entry's place: before the deletes, which could
+    // lower the last place they are numbered from.
+    return { statements: [ ...newEntryStatements( versionId, added ), ...statements ], counts: counts };
 };
 
 /**
