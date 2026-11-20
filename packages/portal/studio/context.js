@@ -17,8 +17,9 @@
 
 /*
  * The studio's context (plan 9a): the database and the file store the portal server opened, which the studio's handlers
- * reach without the server passing them through every call. The server attaches them when it starts and detaches them
- * when it stops.
+ * reach without the server passing them through every call, and the limits uploads are read under (plan 9b), which
+ * the server's configuration sets and the Upload screen states. The server attaches them when it starts and detaches
+ * them when it stops.
  */
 
 /**
@@ -32,24 +33,27 @@ class StudioContext {
 
     #db = null;
     #store = null;
+    #uploadLimits = null;
 
     /**
-     * Attaches the database and the file store.
+     * Attaches the database, the file store and the upload limits.
      *
      * @method
      * @param {Object} parts
      * @param {Object} parts.db The portal's database.
      * @param {Object} parts.store The portal's file store.
+     * @param {Readonly<Object>} [parts.uploadLimits] The limits uploads are read under (`#studio/upload`'s `uploadLimits`).
      * @returns {void}
      * @public
      */
-    attach( { db, store } ) {
+    attach( { db, store, uploadLimits = null } ) {
         this.#db = db;
         this.#store = store;
+        this.#uploadLimits = uploadLimits;
     }
 
     /**
-     * Lets go of both, as the server stops.
+     * Lets go of all three, as the server stops.
      *
      * @method
      * @returns {void}
@@ -58,6 +62,7 @@ class StudioContext {
     detach() {
         this.#db = null;
         this.#store = null;
+        this.#uploadLimits = null;
     }
 
     /**
@@ -82,6 +87,18 @@ class StudioContext {
             throw new Error( "The studio's context is not attached: the portal server has not started, or has stopped." );
         }
         return this.#store;
+    }
+
+    /**
+     * @returns {Readonly<Object>} The attached upload limits.
+     * @throws {Error} When none are attached.
+     * @public
+     */
+    get uploadLimits() {
+        if ( this.#uploadLimits === null ) {
+            throw new Error( "The studio's context holds no upload limits: the portal server has not started, or has stopped." );
+        }
+        return this.#uploadLimits;
     }
 }
 

@@ -2,6 +2,7 @@
     "interface": {
         "topbar": {
             "dashboard": { "bg": "Начало", "en": "Home" },
+            "upload": { "bg": "Качване", "en": "Upload a workbook" },
             "people": { "bg": "Хора", "en": "People" },
             "settings": { "bg": "Настройки", "en": "Settings" },
             "environment-status": { "bg": "Състояние на средата", "en": "Environment status" }
@@ -50,7 +51,10 @@
                 "unknown": { "bg": "Няма такава спецификация: качването не създава нова.", "en": "There is no such spec: an upload never creates one." },
                 "kind": { "bg": "Файлът е от друг вид от спецификацията: кодов списък за модул или обратното.", "en": "The file is of another kind than the spec: a code list for a module, or the reverse." },
                 "nomenclatures": { "bg": "Цялата работна книга с номенклатури не се качва: качете файла на всеки списък в неговата спецификация.", "en": "The whole nomenclatures workbook is not uploaded: upload each list's file into its own spec." },
-                "blocked": { "bg": "Файлът не може да се прочете докрай; нищо не е записано.", "en": "The file could not be read whole; nothing was written." }
+                "blocked": { "bg": "Файлът не може да се прочете докрай; нищо не е записано.", "en": "The file could not be read whole; nothing was written." },
+                "name": { "bg": "Името на файла липсва, не може да се прочете или е по-дълго от 255 знака.", "en": "The file's name is missing, cannot be read, or is longer than 255 characters." },
+                "step": { "bg": "Заявката не казва дали файлът да се провери, или да се зареди.", "en": "The request does not say whether the file is to be checked or loaded." },
+                "type": { "bg": "Файлът не е изпратен като двоични данни (application/octet-stream).", "en": "The file was not sent as raw bytes (application/octet-stream)." }
             },
             "development-exists": { "bg": "Спецификацията вече има версия в разработка: друг качи файл преди вас. Заредете отново.", "en": "The spec already has a development version: someone else uploaded first. Reload it." },
             "development-no-source": { "bg": "Спецификацията няма версия със съдържание, от която да се започне разработка.", "en": "The spec has no version with content to start development from." },
@@ -85,6 +89,7 @@
         },
         "nav": {
             "home": { "bg": "Начало", "en": "Home" },
+            "upload": { "bg": "Качване", "en": "Upload a workbook" },
             "people": { "bg": "Хора", "en": "People" },
             "settings": { "bg": "Настройки", "en": "Settings" },
             "environment": { "bg": "Състояние на средата", "en": "Environment status" },
@@ -112,6 +117,79 @@
                 "approver": { "bg": "Одобряващ", "en": "Approver" },
                 "admin": { "bg": "Администратор", "en": "Administrator" }
             }
+        },
+        "upload": {
+            "eyebrow": { "bg": "Редактиране", "en": "Editing" },
+            "title": { "bg": "Качване в разработка", "en": "Upload into development" },
+            "intro": {
+                "bg": "Изберете спецификация и файл. Файлът първо се проверява, без да се записва нищо; след това го заредете във версията в разработка на спецификацията.",
+                "en": "Choose a spec and a file. The file is checked first, and nothing is written; then load it into the spec's development version."
+            },
+            "form-title": { "bg": "Спецификация и файл", "en": "Spec and file" },
+            "spec": { "bg": "Спецификация", "en": "Spec" },
+            "file": { "bg": "Файл", "en": "File" },
+            "file-hint": {
+                "bg": "Модул или бизнес правилата: работната им книга (.xlsx). Кодов списък: CSV във вида, в който порталът го дава за изтегляне, или работна книга с единствения му лист (.xlsx).",
+                "en": "A module or the business rules: its workbook (.xlsx). A code list: a CSV as the portal offers it for download, or a workbook of its one sheet (.xlsx)."
+            },
+            "target": { "bg": "Ще се провери и зареди в:", "en": "To be checked and loaded into:" },
+            "no-target": { "bg": "изберете спецификация", "en": "choose a spec" },
+            "kind": {
+                "module": { "bg": "модул", "en": "module" },
+                "rules": { "bg": "бизнес правила", "en": "business rules" },
+                "code-list": { "bg": "кодов списък", "en": "code list" }
+            },
+            "state": {
+                "none": { "bg": "няма версия в разработка: зареждането ще започне нова", "en": "no development version yet: loading starts one" },
+                "development": { "bg": "има версия в разработка: зареждането заменя съдържанието ѝ", "en": "has a development version: loading replaces its content" },
+                "review": { "bg": "версията в разработка е за преглед: не може да се зарежда, докато не бъде върната", "en": "its development version is under review: nothing loads until it is returned" },
+                "returned": { "bg": "версията в разработка е върната за поправки: зареждането заменя съдържанието ѝ", "en": "its development version was returned for changes: loading replaces its content" }
+            },
+            "limits": { "bg": "Ограничения", "en": "Limits" },
+            "limit-size": { "bg": "Размер на файла: до", "en": "File size: up to" },
+            "limit-inflated": { "bg": "Съдържание на работна книга след разархивиране: до", "en": "A workbook's content once unpacked: up to" },
+            "limit-time": { "bg": "Време за прочитане: до", "en": "Time to read it: up to" },
+            "change-notes": {
+                "bg": "Листът „Change Notes“ на работната книга не се чете: списъкът с промените е на портала и се пише от това, което файлът променя.",
+                "en": "A workbook's Change Notes sheet is not read: the changelog is the portal's own, written from what the file changes."
+            },
+            "code-list-fields": {
+                "bg": "За кодов списък собствените полета на списъка остават, както са: статусът, дали е динамичен, видимостта, бележката и английското име, а от CSV и българското име и бележките. Файлът носи записите и колоните.",
+                "en": "For a code list, the list's own fields stay as they are: its status, whether it is dynamic, its visibility, its remark and its English name, and from a CSV also its Bulgarian name and notes. The file brings the entries and the columns."
+            },
+            "check": { "bg": "Провери", "en": "Check" },
+            "load": { "bg": "Зареди в разработка", "en": "Load into development" },
+            "load-hint": {
+                "bg": "Зарежда се само файлът, който току-що проверихте, в същата спецификация. Друг файл или друга спецификация изискват нова проверка.",
+                "en": "Only the file you have just checked loads, into the same spec. Another file or another spec needs a new check."
+            },
+            "working-check": { "bg": "Файлът се проверява…", "en": "Checking the file…" },
+            "working-load": { "bg": "Файлът се зарежда в разработка. Голям списък може да отнеме до половин минута…", "en": "Loading the file into development. A large list can take up to half a minute…" },
+            "checked": { "bg": "Проверено, нищо не е записано:", "en": "Checked, and nothing written:" },
+            "checked-for": { "bg": "Резултат от проверката за", "en": "Check result for" },
+            "loaded": { "bg": "Заредено в разработка:", "en": "Loaded into development:" },
+            "blocked-title": { "bg": "Файлът не може да се прочете докрай и нищо не е записано. Какво да се поправи в него:", "en": "The file cannot be read whole, and nothing was written. What to mend in it:" },
+            "changes": { "bg": "Промени", "en": "Changes" },
+            "added": { "bg": "добавени", "en": "added" },
+            "changed": { "bg": "променени", "en": "changed" },
+            "removed": { "bg": "премахнати", "en": "removed" },
+            "anomalies": { "bg": "Аномалии", "en": "Anomalies" },
+            "blocking": { "bg": "Блокиращи", "en": "Blocking" },
+            "warnings": { "bg": "Предупреждения", "en": "Warnings" },
+            "blocking-hint": {
+                "bg": "Блокиращите аномалии се записват с версията и спират подаването ѝ, докато не бъдат поправени; зареждането не спират.",
+                "en": "Blocking anomalies are saved with the version and stop it being submitted until they are mended; they do not stop the load."
+            },
+            "level": {
+                "blocking": { "bg": "Блокираща", "en": "Blocking" },
+                "warning": { "bg": "Предупреждение", "en": "Warning" }
+            },
+            "sheet": { "bg": "лист", "en": "sheet" },
+            "row": { "bg": "ред", "en": "row" },
+            "column": { "bg": "колона", "en": "column" },
+            "no-anomalies": { "bg": "Няма аномалии.", "en": "No anomalies." },
+            "more": { "bg": "Още, които не са показани:", "en": "More not shown:" },
+            "no-specs": { "bg": "Нямате спецификация, в която да качвате.", "en": "You have no spec to upload into." }
         },
         "people": {
             "eyebrow": { "bg": "Администрация", "en": "Administration" },

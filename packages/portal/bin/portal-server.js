@@ -35,6 +35,7 @@ const { pageHandler, rootRedirect } = require( "#routes" );
 const { createSearch } = require( "#search" );
 const context = require( "#studio/context" );
 const studioSession = require( "#studio/session" );
+const { uploadHandler, uploadLimits } = require( "#studio/upload" );
 
 // The studio's web application manager, which the framework loads by its path.
 const STUDIO_MANAGER = path.join( __dirname, "..", "studio", "manager.js" );
@@ -59,11 +60,15 @@ class PortalServer extends TiWebServer {
     #store = null;
     #content = null;
     #search = null;
+    #uploadLimits = null;
 
     /**
      * @constructor
      * @param {string} serviceDomainName The instance's name; start-instance gives the class file's, `portal-server`.
-     * @param {Object} [serviceConfig] Merged over the portal's own, and then over the framework's defaults.
+     * @param {Object} [serviceConfig] Merged over the portal's own, and then over the framework's defaults. Its `upload`
+     *     names the limits an upload is read under (`maxBytes`, `maxInflatedBytes`, `timeoutMs`, `maxMemoryMb`); each one
+     *     it leaves out is the importer's measured default.
+     * @throws {TypeError} For an upload limit that is not one, or not a positive number.
      */
     constructor( serviceDomainName, serviceConfig ) {
         super( serviceDomainName, {
@@ -88,6 +93,8 @@ class PortalServer extends TiWebServer {
             languages: [ "bg", "en" ],
             ...( serviceConfig || {} )
         } );
+        // Here, so that a mistyped limit stops the instance from being made rather than failing every upload later.
+        this.#uploadLimits = uploadLimits( this.serviceConfig.upload );
     }
 
     /**
@@ -109,7 +116,7 @@ class PortalServer extends TiWebServer {
      */
     onStart() {
         return this.#open().then( () => {
-            context.instance.attach( { db: this.#db, store: this.#store } );
+            context.instance.attach( { db: this.#db, store: this.#store, uploadLimits: this.#uploadLimits } );
             return super.onStart().catch( ( error ) => this.#releaseAfter( error ) );
         } );
     }
@@ -192,7 +199,11 @@ class PortalServer extends TiWebServer {
      *   the routes are defined. Tested against the path Express routes, so `/me#x`, sent as written, is caught as
      *   `/me`.
      * - **Before them**, `/`, the public site's: the framework's home is `/studio/` (plan 9a), so it serves nothing at
-     *   the root. The portal no longer shadows any of the framework's routes with its 404, as it did while it had no
+     *   the root. And `POST /app/upload/:spec`, the studio's upload (plan 9b, `#studio/upload`): the framework's services
+     *   read a JSON body under 1 MiB and nothing else, so the file's raw bytes come here. After the first route, so with
+     *   nobody able to sign in it is an address that is none like every other staff one; the framework's sign-in, CSRF
+     *   check, protection and role refresh have all run by the time a request reaches it, as for `/app/:service`
+     *   (measured). The portal no longer shadows any of the framework's routes with its 404, as it did while it had no
      *   web application: the studio is the manager the handlers of `/app`, `/app/:view` and `POST /app/:service` read,
      *   the framework's not-found page is `/studio/not-found`, which leaves `/not-found` to the pages, and `/csrf-token`,
      *   `/login/:method`, `/me` and `/logout` are the studio's sign-in. A session, and its cookie, is started only by the
@@ -223,6 +234,7 @@ class PortalServer extends TiWebServer {
             return next( exceptions.raise( exceptions.exceptionCode.E_WEB_INVALID_REQUEST_URI, null, exceptions.httpCode.C_404 ) );
         } );
         this.registerRoute( "get", "/", rootRedirect );
+        this.registerRoute( "post", "/app/upload/:spec", uploadHandler( this.#uploadLimits ) );
         super.defineWebApplicationRoutes();
         this.registerRoute( "get", /^\/.*$/, pages );
     }

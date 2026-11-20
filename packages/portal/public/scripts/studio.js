@@ -97,17 +97,24 @@
     };
 
     /**
-     * The sidebar's navigation slot: whether to show the admin's entries. It sits inside the framework's sidebar
-     * component, whose `active`, `home` and `navigate` it reads through Alpine's scope chain.
+     * The sidebar's navigation slot: whether to show the admin's entries and the editor's. It sits inside the framework's
+     * sidebar component, whose `active`, `home` and `navigate` it reads through Alpine's scope chain.
      *
      * @returns {Object}
      */
     const configureStudioNav = () => {
+        // The server's `studio` block of /app/config; none until the configuration has loaded.
+        const studio = () => {
+            const configuration = Alpine.store( "tiApplication" ).configuration;
+            return ( configuration && configuration.studio ) || {};
+        };
         return {
-            // The server's `studio` block of /app/config; none until the configuration has loaded.
             isAdmin() {
-                const configuration = Alpine.store( "tiApplication" ).configuration;
-                return Boolean( configuration && configuration.studio && configuration.studio.admin );
+                return Boolean( studio().admin );
+            },
+
+            isEditor() {
+                return Boolean( studio().editor );
             }
         };
     };
@@ -523,7 +530,298 @@
         };
     };
 
+    // How many anomalies of one level the Upload screen lists: thousands would hold the page while Alpine draws them, and
+    // the first ones already say what to mend. The count says how many more there are.
+    const ANOMALIES_SHOWN = 200;
+
+    // Sends a file to the upload route as its raw bytes: the framework's `sendRequest` sends JSON only, and a service's
+    // body is read under 1 MiB. The token comes from the session's cookie, as `sendRequest` takes it, and the name goes
+    // percent-encoded, since `fetch` refuses a header value outside ISO-8859-1 and a Bulgarian file name is Cyrillic
+    // (measured). Settles with the answer's data, or rejects with the framework's error body for the notification.
+    const postFile = ( spec, step, file ) => fetch( `/app/upload/${ encodeURIComponent( spec ) }?step=${ step }`, {
+        method: "POST",
+        headers: {
+            "Accept": "application/json",
+            "Content-Type": "application/octet-stream",
+            "X-Upload-Name": encodeURIComponent( file.name ),
+            "x-xsrf-token": Alpine.store( "tiToolbox" ).getCookie( "ti-xsrf-token" ) || ""
+        },
+        credentials: "same-origin",
+        cache: "no-store",
+        body: file
+    } ).then( ( response ) => {
+        const type = ( response.headers.get( "content-type" ) || "" ).toLowerCase();
+        const body = type.includes( "application/json" ) ? response.json() : Promise.resolve( { message: response.statusText } );
+        return body.then( ( value ) => ( response.ok && value && value.isSuccessful !== false ) ? value.data : Promise.reject( { isSuccessful: false, ...value } ) );
+    } );
+
+    /**
+     * Upload: a spec and a file, checked, then loaded into the spec's development version. Load is offered only for the
+     * file and the spec of the last successful check: changing either takes it away, and coming back to them does not give
+     * it back without a new check. A file over the size limit is refused here, without a request; the server refuses it
+     * again in any case. While a step runs, the work is marked busy, both buttons are held and a second step is refused:
+     * a CL011 load takes 10-17 s on PostgreSQL (plan 9b, Task 4c).
+     *
+     * @returns {Object}
+     */
+    const configureUpload = () => {
+        const label = ( key, fallback ) => Alpine.store( "tiApplication" ).getLabel( key, fallback );
+        const number = ( value, digits ) => new Intl.NumberFormat( document.documentElement.lang || undefined, { maximumFractionDigits: digits } ).format( value );
+        const sizeText = ( bytes ) => bytes < 1024 * 1024 ? `${ number( bytes / 1024, 0 ) } KB` : `${ number( bytes / ( 1024 * 1024 ), 1 ) } MB`;
+        const kindText = ( kind ) => label( `studio.upload.kind.${ kind }`, String( kind ) );
+        const stateText = ( state ) => label( `studio.upload.state.${ state }`, String( state ) );
+        // A spec as the list shows it: its name and its ID, or its ID alone where it has no name of its own.
+        const specText = ( one ) => one.name && one.name !== one.id ? `${ one.name } (${ one.id })` : one.id;
+        const lineOf = ( anomaly, index ) => {
+            const level = anomaly.level === "blocking" ? label( "studio.upload.level.blocking", "Blocking" ) : label( "studio.upload.level.warning", "Warning" );
+            const place = [ [ "studio.upload.sheet", anomaly.sheet ], [ "studio.upload.row", anomaly.row ], [ "studio.upload.column", anomaly.column ] ]
+                .filter( ( [ , value ] ) => value !== null && value !== undefined && value !== "" ).map( ( [ key, value ] ) => `${ label( key, "" ) } ${ String( value ) }` );
+            return { id: index, lead: `${ level }${ place.length > 0 ? ` (${ place.join( ", " ) })` : "" }:`, message: String( anomaly.message || anomaly.type || "" ) };
+        };
+        return {
+            busy: true,
+            loaded: false,
+            specs: [],
+            limits: null,
+            limitLines: [],
+            spec: "",
+            file: null,
+            tooLarge: false,
+            targetText: "",
+            statusText: "",
+            // The step running, "check" or "load", or "" for none: a second press while one runs would send the file again,
+            // and a second load would write it twice.
+            working: "",
+            // The file and spec of the last successful check, and what it counted; Load is offered for exactly these.
+            checked: null,
+            checkedChanges: null,
+            resultTitle: "",
+            changesText: "",
+            countsText: "",
+            blocking: [],
+            warnings: [],
+            blockingTitle: "",
+            warningsTitle: "",
+            moreBlockingText: "",
+            moreWarningsText: "",
+            showsResult: false,
+
+            init() {
+                whenInitialized( this, () => this.load() );
+            },
+
+            // Reads the specs and their states again without hiding the form, which would lose the chosen file with its input.
+            load() {
+                return Alpine.store( "tiApplication" ).sendRequest( "/app/upload-specs" ).then( ( result ) => {
+                    const data = ( result && result.data && typeof result.data === "object" ) ? result.data : {};
+                    this.specs = ( Array.isArray( data.specs ) ? data.specs : [] ).map( ( one ) => ( { id: String( one.id ), kind: String( one.kind ), state: String( one.state ),
+                        name: String( one.name || one.id ), text: specText( { id: String( one.id ), name: String( one.name || "" ) } ) } ) );
+                    this.limits = ( data.limits && typeof data.limits === "object" ) ? data.limits : null;
+                    this.limitLines = this.limits === null ? [] : [
+                        { id: "size", text: `${ label( "studio.upload.limit-size", "File size: up to" ) } ${ sizeText( this.limits.maxBytes ) }` },
+                        { id: "inflated", text: `${ label( "studio.upload.limit-inflated", "A workbook's content once unpacked: up to" ) } ${ sizeText( this.limits.maxInflatedBytes ) }` },
+                        { id: "time", text: `${ label( "studio.upload.limit-time", "Time to read it: up to" ) } ${ number( this.limits.timeoutMs / 1000, 0 ) } s` }
+                    ];
+                    if ( !this.specs.some( ( one ) => one.id === this.spec ) ) {
+                        this.spec = this.specs.length > 0 ? this.specs[ 0 ].id : "";
+                    }
+                    this.describeTarget();
+                    this.loaded = true;
+                    this.busy = false;
+                } ).catch( ( error ) => {
+                    this.busy = false;
+                    reportFailure( error );
+                } );
+            },
+
+            chosen() {
+                return this.specs.find( ( one ) => one.id === this.spec ) || null;
+            },
+
+            // The chosen spec named whole, beside the file: a module's workbook and a code list's CSV do not say which spec
+            // they are, so a list's CSV would load into whichever list is chosen.
+            describeTarget() {
+                const one = this.chosen();
+                this.targetText = one === null ? label( "studio.upload.no-target", "choose a spec" ) : `${ one.text } · ${ kindText( one.kind ) } · ${ stateText( one.state ) }`;
+            },
+
+            hasSpecs() {
+                return this.loaded && this.specs.length > 0;
+            },
+
+            hasNoSpecs() {
+                return this.loaded && this.specs.length === 0;
+            },
+
+            isCodeList() {
+                const one = this.chosen();
+                return one !== null && one.kind === "code-list";
+            },
+
+            isWorking() {
+                return this.working !== "";
+            },
+
+            chooseSpec( value ) {
+                this.spec = String( value );
+                this.forget();
+                this.describeTarget();
+            },
+
+            chooseFile( event ) {
+                const files = event && event.target ? event.target.files : null;
+                this.file = files && files.length > 0 ? files[ 0 ] : null;
+                this.tooLarge = this.file !== null && this.limits !== null && this.file.size > this.limits.maxBytes;
+                this.forget();
+            },
+
+            // Whatever was checked or shown is of another file or spec now. A file over the limit stays refused, whatever
+            // the spec, and the screen keeps saying why.
+            forget() {
+                this.checked = null;
+                this.checkedChanges = null;
+                this.clearResult();
+                this.statusText = this.tooLarge
+                    ? `${ label( "studio.refused.upload.size", "The file is larger than allowed." ) } ${ label( "studio.upload.limit-size", "File size: up to" ) } ${ sizeText( this.limits.maxBytes ) }`
+                    : "";
+            },
+
+            clearResult() {
+                Object.assign( this, { showsResult: false, resultTitle: "", changesText: "", countsText: "", blocking: [], warnings: [], blockingTitle: "", warningsTitle: "",
+                    moreBlockingText: "", moreWarningsText: "" } );
+            },
+
+            cannotCheck() {
+                return this.isWorking() || this.file === null || this.tooLarge || this.chosen() === null;
+            },
+
+            // The very file of the last check, for the very spec: compared by name, size and time of change, since a File
+            // read again from the input is another object even when it is the same file.
+            isChecked() {
+                const checked = this.checked;
+                const file = this.file;
+                return checked !== null && file !== null && checked.spec === this.spec && checked.name === file.name && checked.size === file.size
+                    && checked.lastModified === file.lastModified;
+            },
+
+            // Under review, the server refuses a load: the button says so before it is pressed.
+            cannotLoad() {
+                const one = this.chosen();
+                return this.isWorking() || !this.isChecked() || one === null || one.state === "review";
+            },
+
+            hasResult() {
+                return this.showsResult;
+            },
+
+            hasChanges() {
+                return this.changesText !== "";
+            },
+
+            hasBlocking() {
+                return this.blocking.length > 0;
+            },
+
+            hasWarnings() {
+                return this.warnings.length > 0;
+            },
+
+            hasNoAnomalies() {
+                return this.showsResult && this.blocking.length === 0 && this.warnings.length === 0;
+            },
+
+            hasMoreBlocking() {
+                return this.moreBlockingText !== "";
+            },
+
+            hasMoreWarnings() {
+                return this.moreWarningsText !== "";
+            },
+
+            check() {
+                if ( this.cannotCheck() ) {
+                    return;
+                }
+                this.send( "check" );
+            },
+
+            confirmLoad() {
+                if ( this.cannotLoad() ) {
+                    return;
+                }
+                this.send( "load" );
+            },
+
+            // Lays out what an answer says: the spec it was for, named again, what the check counted, and the anomalies,
+            // blocking first.
+            show( title, changes, anomalies ) {
+                const list = Array.isArray( anomalies ) ? anomalies : [];
+                const blocking = list.filter( ( one ) => one.level === "blocking" );
+                const warnings = list.filter( ( one ) => one.level !== "blocking" );
+                const more = ( count ) => count > ANOMALIES_SHOWN ? `${ label( "studio.upload.more", "More not shown:" ) } ${ count - ANOMALIES_SHOWN }` : "";
+                Object.assign( this, {
+                    showsResult: true,
+                    resultTitle: title,
+                    changesText: changes ? `${ label( "studio.upload.changes", "Changes" ) }: ${ label( "studio.upload.added", "added" ) } ${ changes.added } · `
+                        + `${ label( "studio.upload.changed", "changed" ) } ${ changes.changed } · ${ label( "studio.upload.removed", "removed" ) } ${ changes.removed }` : "",
+                    countsText: `${ label( "studio.upload.anomalies", "Anomalies" ) }: ${ label( "studio.upload.blocking", "Blocking" ) } ${ blocking.length } · `
+                        + `${ label( "studio.upload.warnings", "Warnings" ) } ${ warnings.length }`,
+                    blocking: blocking.slice( 0, ANOMALIES_SHOWN ).map( lineOf ),
+                    warnings: warnings.slice( 0, ANOMALIES_SHOWN ).map( lineOf ),
+                    blockingTitle: `${ label( "studio.upload.blocking", "Blocking" ) } (${ blocking.length })`,
+                    warningsTitle: `${ label( "studio.upload.warnings", "Warnings" ) } (${ warnings.length })`,
+                    moreBlockingText: more( blocking.length ),
+                    moreWarningsText: more( warnings.length )
+                } );
+            },
+
+            // One step, sent once: the guard holds until the answer, and after a load until the specs' states are read again.
+            send( step ) {
+                if ( this.working !== "" ) {
+                    return;
+                }
+                const one = this.chosen();
+                const file = this.file;
+                const sent = { spec: one.id, name: file.name, size: file.size, lastModified: file.lastModified };
+                const target = `${ one.text } · ${ kindText( one.kind ) }`;
+                this.working = step;
+                this.statusText = step === "check" ? label( "studio.upload.working-check", "Checking the file…" ) : label( "studio.upload.working-load", "Loading the file into development…" );
+                postFile( one.id, step, file ).then( ( data ) => {
+                    if ( step === "check" ) {
+                        this.checked = sent;
+                        this.checkedChanges = data.changes || null;
+                        this.show( `${ label( "studio.upload.checked-for", "Check result for" ) } ${ target }`, this.checkedChanges, data.anomalies );
+                        this.statusText = `${ label( "studio.upload.checked", "Checked, and nothing written:" ) } ${ target }. ${ this.changesText }. ${ this.countsText }.`;
+                        return undefined;
+                    }
+                    // Loaded: the same file is not loaded again without a new check.
+                    const changes = this.checkedChanges;
+                    this.checked = null;
+                    this.checkedChanges = null;
+                    this.show( `${ label( "studio.upload.loaded", "Loaded into development:" ) } ${ target }`, changes, data.anomalies );
+                    this.statusText = `${ label( "studio.upload.loaded", "Loaded into development:" ) } ${ target }. ${ this.countsText }.`;
+                    return this.load();
+                } ).catch( ( error ) => {
+                    const application = Alpine.store( "tiApplication" );
+                    const formatted = application.formatException( error );
+                    const data = error && error.exception && error.exception.data;
+                    // A file that cannot be read whole comes back with the anomalies that say why: they are what to mend.
+                    if ( data && Array.isArray( data.anomalies ) ) {
+                        this.show( label( "studio.upload.blocked-title", "The file cannot be read whole, and nothing was written. What to mend in it:" ), null, data.anomalies );
+                    }
+                    // The reason, where the server gave one: the first line is the framework's general one ("The request body
+                    // is not recognized…"), which the notification shows above it.
+                    this.statusText = String( formatted.details || formatted.message || "" );
+                    reportFailure( error );
+                } ).finally( () => {
+                    this.working = "";
+                } );
+            }
+        };
+    };
+
     document.addEventListener( "alpine:init", () => {
+        Alpine.data( "tiStudioUpload", configureUpload );
         Alpine.data( "tiStudioSettings", configureSettings );
         Alpine.data( "tiStudioEnvironment", configureEnvironment );
         Alpine.data( "tiStudioNav", configureStudioNav );

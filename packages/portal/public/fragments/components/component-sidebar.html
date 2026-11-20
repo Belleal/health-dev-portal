@@ -3,9 +3,10 @@
     brand and navigation slots filled and the rest as it is, but for the words the framework writes in English (the
     navigation's name, the collapse button and the theme button), which are labelled here in both languages; the
     framework's own file keeps them (CA-595). The static-path search resolves this file in preference to the
-    framework's. People, Settings and Environment status are an admin's: the `studio` block of /app/config says
-    whether the person is one, and the server refuses the screens to anyone else, so hiding them here is courtesy and
-    not the control. A later screen adds its entry to the admin group, or beside Home for a staff screen.
+    framework's. Upload is an editor's, and People, Settings and Environment status an admin's: the `studio` block of
+    /app/config says whether the person is either, and the server refuses the screens to anyone else, so hiding them
+    here is courtesy and not the control. A later screen adds its entry to the admin group, or beside Home for a staff
+    screen.
 -->
 <nav class="ti-sidebar" x-data="tiComponentSidebarNav" x-text-label:aria-label="studio.nav.main" aria-label="Main navigation">
     <button class="ti-sidebar-collapse-btn" x-data="tiStudioChrome" @click="toggleCollapse()" x-bind:aria-label="collapseText()" type="button">
@@ -31,6 +32,16 @@
             <span class="ti-sidebar-item-label" x-text-label="studio.nav.home">Home</span>
         </a>
 
+        <template x-if="isEditor()">
+            <a href="/app/upload" class="ti-sidebar-item" x-bind:class="{ active: active === 'upload' }"
+               x-text-label:data-tip="studio.nav.upload" x-text-label:aria-label="studio.nav.upload"
+               data-tip="Upload a workbook" aria-label="Upload a workbook" @click.prevent="navigate( 'upload', 'upload' )">
+                <span class="ti-sidebar-item-icon">
+                    <span class="ti-icon folder md" aria-hidden="true"></span>
+                </span>
+                <span class="ti-sidebar-item-label" x-text-label="studio.nav.upload">Upload a workbook</span>
+            </a>
+        </template>
         <template x-if="isAdmin()">
             <a href="/app/people" class="ti-sidebar-item" x-bind:class="{ active: active === 'people' }"
                x-text-label:data-tip="studio.nav.people" x-text-label:aria-label="studio.nav.people"

@@ -498,3 +498,15 @@ module.exports.loadAnomalies = async ( db, versionId ) => {
  * @public
  */
 module.exports.listSpecs = async ( db ) => ( await db.all( "SELECT id FROM specs" ) ).map( ( row ) => row.id ).sort( ( a, b ) => a < b ? -1 : a > b ? 1 : 0 );
+
+/**
+ * Every spec with its kind, sorted by ID: a spec's kind is its own, so one with no version left to say it, such as the
+ * nomenclatures, whose every version is retired, is listed as well.
+ *
+ * @method
+ * @param {import( "#definitions" ).Database} db
+ * @returns {Promise<Array<{id: string, kind: string}>>}
+ * @public
+ */
+module.exports.listSpecKinds = async ( db ) => ( await db.all( "SELECT id, kind FROM specs" ) ).map( ( row ) => ( { id: row.id, kind: row.kind } ) )
+    .sort( ( a, b ) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0 );

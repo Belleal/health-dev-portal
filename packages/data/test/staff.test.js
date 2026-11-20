@@ -24,7 +24,7 @@ const assert = require( "node:assert/strict" );
 const { isDeepStrictEqual } = require( "node:util" );
 const { eachDatabase, holding } = require( "./support/databases" );
 const { migrateSchema } = require( "#schema" );
-const { ensureSpec, listSpecs } = require( "#versions" );
+const { ensureSpec, listSpecKinds, listSpecs } = require( "#versions" );
 const { EVERY_SPEC, ROLE, ROLES, grantChanges, listPeople, loadGrants, recordSignIn, setGrants } = require( "#staff" );
 
 const at = ( iso ) => new Date( iso );
@@ -106,6 +106,12 @@ eachDatabase( "Staff", ( db ) => {
 
     it( "lists every spec", async () => {
         assert.deepEqual( await listSpecs( db() ), [ "CL009", "e-prescription" ] );
+    } );
+
+    it( "lists every spec with its kind, a spec with no version among them", async () => {
+        await ensureSpec( db(), "nomenclatures", "nomenclatures" );
+        assert.deepEqual( await listSpecKinds( db() ), [ { id: "CL009", kind: "code-list" }, { id: "e-prescription", kind: "module" }, { id: "nomenclatures", kind: "nomenclatures" } ] );
+        await db().run( "DELETE FROM specs WHERE id = ?", [ "nomenclatures" ] );
     } );
 
     // On PostgreSQL, under READ COMMITTED, each of two replacements made at once deleted only the grants its own snapshot

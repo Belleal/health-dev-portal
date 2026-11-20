@@ -31,9 +31,10 @@ const { announceWindow, changeStatus, environmentView, withdrawWindow } = requir
 const { changeGrants, peopleView } = require( "#studio/people" );
 const { ADMIN_ROLES, SESSION_ROLE, STAFF_ROLES, isEditor, isStudioAdmin } = require( "#studio/roles" );
 const { saveSettings, settingsView } = require( "#studio/settings" );
+const { uploadSpecsView } = require( "#studio/upload" );
 
 // The sidebar entry each screen lights.
-const SIDEBAR_ENTRY = Object.freeze( { dashboard: "home", people: "people", settings: "settings", "environment-status": "environment-status" } );
+const SIDEBAR_ENTRY = Object.freeze( { dashboard: "home", upload: "upload", people: "people", settings: "settings", "environment-status": "environment-status" } );
 
 /**
  * The studio. Its screens come with the tasks that build them; until then it is the framework's shell, its sign-in and
@@ -52,6 +53,8 @@ class StudioManager extends TiWebAppManager {
      */
     constructor() {
         super( "studio" );
+        // Gates the HTML only: `upload-specs` and the upload route check the role, and the editor's specs, themselves.
+        this.addFragment( "upload", { title: "Upload", path: "fragments/frame-upload.html", roles: [ SESSION_ROLE.editor ] } );
         // Gates the HTML only: `people` as data and `people-grants` as a service check the role themselves (#studio/people).
         this.addFragment( "people", { title: "People", path: "fragments/frame-people.html", roles: ADMIN_ROLES } );
         this.addFragment( "settings", { title: "Settings", path: "fragments/frame-settings.html", roles: ADMIN_ROLES } );
@@ -89,9 +92,9 @@ class StudioManager extends TiWebAppManager {
     }
 
     /**
-     * Answers the studio's own views and the framework's: `studio-home` is the landing screen's data, and `config` is
-     * the framework's answer with a `studio` block that says whether the person is an admin, which the sidebar reads to
-     * show People, Settings and Environment status. Every other view is the framework's.
+     * Answers the studio's own views and the framework's: `studio-home` is the landing screen's data, `upload-specs` the
+     * Upload screen's, and `config` is the framework's answer with a `studio` block that says whether the person is an
+     * admin or an editor, which the sidebar reads to show their entries. Every other view is the framework's.
      *
      * @method
      * @param {Object} session
@@ -114,6 +117,9 @@ class StudioManager extends TiWebAppManager {
                 editorSpecs: ( session && session.studio && roles.includes( SESSION_ROLE.editor ) ) ? session.studio.editorSpecs : [],
                 admin: isStudioAdmin( roles )
             };
+        }
+        if ( view === "upload-specs" ) {
+            return uploadSpecsView( context.instance.db, session, options.language, context.instance.uploadLimits );
         }
         if ( view === "people" ) {
             return peopleView( context.instance.db, session, options.language );
