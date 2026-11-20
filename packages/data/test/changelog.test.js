@@ -195,12 +195,25 @@ eachDatabase( "Changelog corrections", ( db ) => {
         await correctChangelog( db(), development, [ { entry: detected.id, revision: 2, textBg: "Пояснение" } ], BY_EDITOR );
     } );
 
+    // An upload reverted the difference, and the refresh deleted the detected entry the editor had open: the studio must be told it
+    // changed, not that it never existed.
+    it( "refuses a correction of an entry a refresh deleted as stale, and writes nothing", async () => {
+        const { development, detected, first, lrn } = await scenario( "c-deleted" );
+        const row = ( await loadItems( db(), development ) ).find( ( candidate ) => candidate.item_no === lrn.item_no );
+        await applyEdits( db(), store, development, [ { op: "update", item: row.item_no, revision: row.revision, data: { ...JSON.parse( row.data ), cardinality: { min: 1, max: 1 } } } ],
+            BY_EDITOR );
+        assert.equal( await byId( development, detected.id ), undefined );
+        const logged = ( await logOf( development ) ).length;
+        await assert.rejects( correctChangelog( db(), development, [ { entry: first.id, revision: 1, textBg: "Друго" }, { entry: detected.id, revision: 1, textBg: "Пояснение" } ], BY_EDITOR ),
+            ( error ) => error.name === "StaleEntryError" && error.entry === detected.id && error.revision === 1 );
+        assert.deepEqual( [ ( await byId( development, first.id ) ).text_bg, ( await logOf( development ) ).length ], [ "Първо", logged ] );
+    } );
+
     it( "refuses an entry that is not in the version, a frozen version, and a version under review", async () => {
         const { development, first } = await scenario( "c-refused" );
         const other = await scenario( "c-refused-other" );
         await assert.rejects( correctChangelog( db(), development, [ { entry: other.first.id, revision: 1, textBg: "x" } ], BY_EDITOR ), { name: "RangeError" } );
-        await assert.rejects( correctChangelog( db(), development, [ { entry: "no-such-entry", revision: 1, textBg: "x" } ], BY_EDITOR ), { name: "RangeError" } );
-        await assert.rejects( correctChangelog( db(), development, [ { entry: first.id, revision: 1, category: "huge" } ], BY_EDITOR ), { name: "TypeError" } );
+                await assert.rejects( correctChangelog( db(), development, [ { entry: first.id, revision: 1, category: "huge" } ], BY_EDITOR ), { name: "TypeError" } );
         await assert.rejects( correctChangelog( db(), development, [ { entry: first.id, revision: 1, textBg: "x" } ], { actor: ACTOR } ), { name: "TypeError" } );
         await freezeVersion( db(), other.development );
         await assert.rejects( correctChangelog( db(), other.development, [ { entry: other.first.id, revision: 1, textBg: "x" } ], BY_EDITOR ), { name: "FrozenVersionError" } );

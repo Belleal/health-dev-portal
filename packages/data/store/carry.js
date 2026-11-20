@@ -298,6 +298,8 @@ module.exports.resolveConflict = async ( db, store, conflictId, choice ) => {
     if ( choice.choose !== "upstream" && choice.choose !== "current" ) {
         throw new TypeError( `"${ choice.choose }" is not a choice: upstream and current are.` );
     }
+    // Whether an edit carries the choice into the edit log; the others are logged with the delete.
+    let applied = false;
     if ( choice.choose === "upstream" ) {
         if ( choice.revision === undefined ) {
             throw new TypeError( "A choice names the revision of the development item it was made on, as listConflicts gave it." );
@@ -305,7 +307,9 @@ module.exports.resolveConflict = async ( db, store, conflictId, choice ) => {
         const edit = await editFor( db, conflict, await loadItems( db, conflict.version_id ), parsed( conflict.upstream_data ), choice.revision );
         if ( edit ) {
             await applyEdits( db, store, conflict.version_id, [ edit ], author );
+            applied = true;
         }
+        // Otherwise upstream removed an item development has since removed too: no edit to log, and the choice would go unrecorded.
     }
     try {
         await db.batch( [ ...guardStatements( conflict.version_id ),
@@ -314,7 +318,7 @@ module.exports.resolveConflict = async ( db, store, conflictId, choice ) => {
             // Settled meanwhile by another editor, the delete would land on nothing and the log row below on a conflict no one chose.
             { sql: "INSERT INTO write_guards ( reason ) SELECT 'stale' WHERE NOT EXISTS ( SELECT 1 FROM conflicts WHERE id = ? )", params: [ conflictId ] },
             { sql: "DELETE FROM conflicts WHERE id = ?", params: [ conflictId ] },
-            ...( choice.choose === "current" ? [ editLogStatement( conflict.version_id, author, { conflict: conflict.item_key, kept: "current" } ) ] : [] ) ] );
+            ...( applied ? [] : [ editLogStatement( conflict.version_id, author, { conflict: conflict.item_key, kept: choice.choose } ) ] ) ] );
     } catch ( error ) {
         if ( error instanceof ConstraintError && error.constraint === "write_guard" ) {
             throw new FrozenVersionError( conflict.version_id );

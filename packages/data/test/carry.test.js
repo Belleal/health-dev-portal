@@ -192,6 +192,31 @@ eachDatabase( "Carry", ( db ) => {
         assert.equal( ( await logOf( own ) ).length, logged );
     } );
 
+    // Upstream removed an item that development edited and then removed too: the choice changes no item, and is still someone's.
+    it( "records who took the upstream side of a removal development has made as well", async () => {
+        await ensureSpec( db(), "e-both-removed", "module" );
+        const spec = "e-both-removed";
+        const upstream = await storeVersion( db(), { spec: spec, kind: "module", number: "1.6.0", stage: "implementation", content: { ...imported( "1.6.0" ), spec: spec } } );
+        const own = await startDevelopment( db(), store, spec );
+        const lrn = ( await loadItems( db(), own ) ).find( ( row ) => row.identity === "contents/lrn" );
+        await applyEdits( db(), store, own, [ { op: "update", item: lrn.item_no, revision: lrn.revision, data: { ...JSON.parse( lrn.data ), description: { bg: "редактирано", en: null } } } ], BY_EDITOR );
+        const was = ( await loadVersion( db(), upstream ) ).content;
+        const now = structuredClone( was );
+        now.messages[ 0 ].elements[ 0 ].children.splice( 0, 1 );
+        await storeContent( db(), upstream, now, [] );
+        await carryChange( db(), store, spec, was, now, upstream );
+        const edited = ( await loadItems( db(), own ) ).find( ( row ) => row.identity === "contents/lrn" );
+        await applyEdits( db(), store, own, [ { op: "remove", item: edited.item_no, revision: edited.revision } ], BY_EDITOR );
+        const [ conflict ] = await listConflicts( db(), own );
+        assert.equal( conflict.revision, null );
+        const logged = ( await logOf( own ) ).length;
+        await resolveConflict( db(), store, conflict.id, { choose: "upstream", revision: null, actor: "editor-three@example.test", now: NOW } );
+        assert.deepEqual( await listConflicts( db(), own ), [] );
+        const rows = await logOf( own );
+        const last = rows[ rows.length - 1 ];
+        assert.deepEqual( [ rows.length, last.actor, last.at, JSON.parse( last.edits ) ], [ logged + 1, "editor-three@example.test", NOW.toISOString(), { conflict: conflict.key, kept: "upstream" } ] );
+    } );
+
     it( "refuses to resolve a conflict that is gone, writing no log row", async () => {
         const { own, conflict } = await conflicted( "e-gone" );
         await resolveConflict( db(), store, conflict.id, { choose: "current", ...BY_EDITOR } );

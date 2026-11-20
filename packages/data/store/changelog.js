@@ -314,7 +314,7 @@ const CORRECTABLE = Object.freeze( [ [ "category", "category", categoryOf ], [ "
  * @throws {StaleEntryError} When an entry is no longer at its revision, or is gone; nothing is written.
  * @throws {FrozenVersionError} When the version is frozen.
  * @throws {UnderReviewError} When its release is under review.
- * @throws {RangeError} When there is no such version, or an entry is not in it.
+ * @throws {RangeError} When there is no such version, or an entry is in another one.
  * @throws {TypeError} For no author, corrections that are none, a category that is none, or an entry corrected twice.
  * @public
  */
@@ -348,8 +348,13 @@ module.exports.correctChangelog = async ( db, versionId, corrections, options ) 
             throw new TypeError( `Entry ${ correction.entry } is corrected twice in one save.` );
         }
         const row = await db.get( "SELECT version_id FROM changelog_entries WHERE id = ?", [ correction.entry ] );
-        if ( !row || row.version_id !== versionId ) {
-            throw new RangeError( `There is no changelog entry ${ correction.entry } in version ${ versionId }.` );
+        // An entry that is gone was deleted by a refresh since the editor read it (an upload reverted its difference): stale, so the
+        // studio can say it changed. Only an entry that exists in another version is not this version's to correct.
+        if ( !row ) {
+            throw new StaleEntryError( correction.entry, correction.revision );
+        }
+        if ( row.version_id !== versionId ) {
+            throw new RangeError( `Changelog entry ${ correction.entry } is not in version ${ versionId }.` );
         }
         read.set( correction.entry, correction.revision );
         const set = [ BY_EDITOR ];

@@ -116,10 +116,10 @@ module.exports.loadIntoDevelopment = async ( db, store, spec, version, options )
     return { anomalies: await recheckVersion( db, store, id ) };
 };
 
-// Rows of the edit log that are an upload: a workbook as the first route recorded it, or a file by name (plan 9b). An edit
-// is a JSON array and a correction `{ "changelog": ... }`, so neither matches. LIKE, not JSON functions: the two databases
-// share no JSON syntax (design record §3.2), and the stored text is always what JSON.stringify wrote.
-const UPLOAD = "( edits = '\"workbook\"' OR edits LIKE '{\"upload\":%' )";
+// An edit log row is an upload when it is a workbook as the first route recorded it, or a file by name (plan 9b). An edit is
+// a JSON array and a correction `{ "changelog": ... }`, so neither matches. Told apart here, by the text JSON.stringify wrote,
+// since the SQL subset has neither LIKE nor a JSON function that both databases share (design record §3.2).
+const isUpload = ( row ) => row.edits === "\"workbook\"" || row.edits.startsWith( "{\"upload\":" );
 
 const uploadOf = ( row ) => {
     const edits = JSON.parse( row.edits );
@@ -138,7 +138,8 @@ const uploadOf = ( row ) => {
  * @public
  */
 module.exports.lastUpload = async ( db, versionId ) => {
-    const row = await db.get( `SELECT actor, at, edits FROM edit_log WHERE version_id = ? AND ${ UPLOAD } ORDER BY edit_no DESC LIMIT 1`, [ versionId ] );
+    const rows = await db.all( "SELECT actor, at, edits FROM edit_log WHERE version_id = ? ORDER BY edit_no DESC", [ versionId ] );
+    const row = rows.find( isUpload );
     return row ? uploadOf( row ) : null;
 };
 
@@ -162,7 +163,10 @@ module.exports.listDevelopment = async ( db ) => {
         counts.set( `${ row.version_id }|${ row.level }`, Number( row.n ) );
     }
     const uploads = new Map();
-    for ( const row of await db.all( `SELECT e.version_id, e.edit_no, e.actor, e.at, e.edits FROM edit_log e JOIN versions v ON v.id = e.version_id WHERE v.stage = ? AND ${ UPLOAD }`, [ STAGE.DEVELOPMENT ] ) ) {
+    for ( const row of await db.all( "SELECT e.version_id, e.edit_no, e.actor, e.at, e.edits FROM edit_log e JOIN versions v ON v.id = e.version_id WHERE v.stage = ?", [ STAGE.DEVELOPMENT ] ) ) {
+        if ( !isUpload( row ) ) {
+            continue;
+        }
         const kept = uploads.get( row.version_id );
         if ( !kept || kept.edit_no < row.edit_no ) {
             uploads.set( row.version_id, row );
