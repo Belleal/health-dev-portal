@@ -327,11 +327,14 @@
      * @returns {Object}
      */
     const configureSettings = () => {
+        const label = ( key, fallback ) => Alpine.store( "tiApplication" ).getLabel( key, fallback );
         return {
             busy: true,
             loaded: false,
             saving: false,
             selfApproval: true,
+            // The line under the switch, written whole so the template reads one plain property; empty until someone has changed it.
+            lastChangeText: "",
 
             init() {
                 whenInitialized( this, () => this.load() );
@@ -344,6 +347,8 @@
                     const data = ( result && result.data && typeof result.data === "object" ) ? result.data : {};
                     // Anything but an explicit `false` is read as allowed, as the review code reads a missing setting.
                     this.selfApproval = data.selfApproval !== false;
+                    const last = data.lastChange;
+                    this.lastChangeText = ( last && typeof last === "object" ) ? `${ label( "studio.settings.last-change", "Last changed by" ) } ${ String( last.name ) }, ${ String( last.atText ) }` : "";
                     this.loaded = true;
                     this.busy = false;
                 } ).catch( ( error ) => {

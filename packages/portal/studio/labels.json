@@ -95,6 +95,7 @@
                 "bg": "Изключете го, когато в екипа има поне двама души: тогава всеки кръг се одобрява от друг човек.",
                 "en": "Turn it off once the team has at least two people: every round is then approved by someone else."
             },
+            "last-change": { "bg": "Последна промяна от", "en": "Last changed by" },
             "save": { "bg": "Запис", "en": "Save" }
         },
         "environment": {

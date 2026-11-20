@@ -119,7 +119,7 @@ class StudioManager extends TiWebAppManager {
             return peopleView( context.instance.db, session, options.language );
         }
         if ( view === "settings" ) {
-            return settingsView( context.instance.db, session );
+            return settingsView( context.instance.db, session, options.language );
         }
         if ( view === "environment-status" ) {
             return environmentView( context.instance.db, session, new Date(), options.language );
