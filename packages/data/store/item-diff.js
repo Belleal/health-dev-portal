@@ -16,57 +16,13 @@
  */
 
 const crypto = require( "node:crypto" );
-const { itemKeys } = require( "@health-dev-portal/spec-model/differences" );
+// The model's own comparison of an item's fields: kept here as a copy, the data layer's idea of an unchanged item could
+// drift from the changelog's (review of plan 9b, Task 4b).
+const { itemKeys, sameValue } = require( "@health-dev-portal/spec-model/differences" );
 const { SPEC_KIND } = require( "@health-dev-portal/spec-model/kinds" );
 const { decodeRows } = require( "#items" );
 
 const sha256 = ( text ) => crypto.createHash( "sha256" ).update( text ).digest( "hex" );
-
-// The same value whatever order its keys were written in: stored data and an edited item may differ only in that.
-const canonical = ( value ) => {
-    if ( Array.isArray( value ) ) {
-        return `[${ value.map( canonical ).join( "," ) }]`;
-    }
-    if ( value && typeof value === "object" ) {
-        return `{${ Object.keys( value ).sort().map( ( key ) => `${ JSON.stringify( key ) }:${ canonical( value[ key ] ) }` ).join( "," ) }}`;
-    }
-    return JSON.stringify( value === undefined ? null : value );
-};
-
-// Whether `canonical` writes two values alike, found without writing either: written out, the two strings per item took
-// 1.4 s of an upload of CL011, whose 39,005 entries each differ from the stored ones in their source row (plan 9b, Task
-// 4b). Keys are compared as sets, as their sorted lists are; an array with a hole, which `canonical` writes as nothing, and
-// two primitives that differ are left to `canonical` itself. The model's differences.js compares a content's fields alike.
-const sameValue = ( left, right ) => {
-    if ( left === right ) {
-        return true;
-    }
-    if ( Array.isArray( left ) || Array.isArray( right ) ) {
-        if ( !Array.isArray( left ) || !Array.isArray( right ) || left.length !== right.length ) {
-            return false;
-        }
-        for ( let index = 0; index < left.length; index += 1 ) {
-            if ( !( index in left ) || !( index in right ) ) {
-                return canonical( left ) === canonical( right );
-            }
-            if ( !sameValue( left[ index ], right[ index ] ) ) {
-                return false;
-            }
-        }
-        return true;
-    }
-    const leftObject = left !== null && typeof left === "object";
-    const rightObject = right !== null && typeof right === "object";
-    if ( leftObject || rightObject ) {
-        if ( !leftObject || !rightObject ) {
-            return false;
-        }
-        const keys = Object.keys( left );
-        return keys.length === Object.keys( right ).length
-            && keys.every( ( key ) => Object.prototype.propertyIsEnumerable.call( right, key ) && sameValue( left[ key ], right[ key ] ) );
-    }
-    return canonical( left ) === canonical( right );
-};
 
 // Bindings are derived, but matched by their identity like any item, so a save that leaves them as they were moves none.
 const BINDINGS = Object.freeze( [
@@ -94,6 +50,7 @@ const keyedItems = ( kind, content ) => {
 /**
  * Whether two items' stored data hold the same fields and values, whatever order they were written in. Both are compared
  * as written: a field set to undefined is not written, and compared before writing it differed from a row without it.
+ * The same text is the same data at once; otherwise both are parsed and compared by the model's `sameValue`.
  *
  * @method
  * @param {string} left JSON, as `items.data` holds it.

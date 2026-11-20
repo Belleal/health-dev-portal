@@ -24,7 +24,8 @@ const NON_BREAKING = CHANGE_CATEGORY.NON_BREAKING;
 // what the item says, so none is compared.
 const NEVER_COMPARED = new Set( [ "source", "depth", "path", "changedInVersion", "parsed", "printed" ] );
 
-// The same value, whatever order its keys were written in: an edited item and an imported one differ in key order.
+// The same value, whatever order its keys were written in: an edited item and an imported one differ in key order, and so
+// do an item's stored data and the same item edited.
 const canonical = ( value ) => {
     if ( Array.isArray( value ) ) {
         return `[${ value.map( canonical ).join( "," ) }]`;
@@ -35,10 +36,10 @@ const canonical = ( value ) => {
     return JSON.stringify( value === undefined ? null : value );
 };
 
-// Whether `canonical` writes two values alike, found without writing either: written out, every field of CL011's 39,005
-// entries on both sides took 0.27 s of a changelog refresh's 0.5 s (plan 9b, Task 4b). Keys are compared as sets, as
-// their sorted lists are; an array with a hole, which `canonical` writes as nothing, and two primitives that differ are
-// left to `canonical` itself. The data layer's item-diff.js holds the same comparison for stored data.
+// Found without writing either value out: written out, every field of CL011's 39,005 entries on both sides took 0.27 s of
+// a changelog refresh's 0.5 s, and an upload's comparison of stored data 1.4 s (plan 9b, Task 4b). Keys are compared as
+// sets, as their sorted lists are; an array with a hole, which `canonical` writes as nothing, and two primitives that
+// differ are left to `canonical` itself, so the answer is always the one `canonical` gives.
 const same = ( a, b ) => {
     if ( a === b ) {
         return true;
@@ -68,6 +69,20 @@ const same = ( a, b ) => {
     }
     return canonical( a ) === canonical( b );
 };
+
+/**
+ * Whether two values are the same whatever order their keys were written in: the one comparison of an item's fields,
+ * for the changelog's differences here and for the data layer's stored data (`sameData`), so that the two never
+ * disagree on what changed. Two values are the same when they write out alike with every object's keys sorted and
+ * `undefined` written as `null`; neither is written out to find it.
+ *
+ * @method
+ * @param {*} a
+ * @param {*} b
+ * @returns {boolean}
+ * @public
+ */
+module.exports.sameValue = same;
 
 const own = ( node, ...children ) => Object.fromEntries( Object.entries( node ).filter( ( [ field ] ) => !children.includes( field ) ) );
 
