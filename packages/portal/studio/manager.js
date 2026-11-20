@@ -27,14 +27,15 @@ require( "#studio/labels" );
 const logger = require( "@ti-engine/core/logger" );
 const TiWebAppManager = require( "@ti-engine/web-framework/web-application" );
 const context = require( "#studio/context" );
+const { developmentVersionView, developmentView, saveChangelog } = require( "#studio/development" );
 const { announceWindow, changeStatus, environmentView, withdrawWindow } = require( "#studio/environment" );
 const { changeGrants, peopleView } = require( "#studio/people" );
-const { ADMIN_ROLES, SESSION_ROLE, STAFF_ROLES, isEditor, isStudioAdmin } = require( "#studio/roles" );
+const { ADMIN_ROLES, SESSION_ROLE, STAFF_ROLES, isEditor, isStudioAdmin, readsDevelopment } = require( "#studio/roles" );
 const { saveSettings, settingsView } = require( "#studio/settings" );
 const { uploadSpecsView } = require( "#studio/upload" );
 
 // The sidebar entry each screen lights.
-const SIDEBAR_ENTRY = Object.freeze( { dashboard: "home", upload: "upload", people: "people", settings: "settings", "environment-status": "environment-status" } );
+const SIDEBAR_ENTRY = Object.freeze( { dashboard: "home", development: "development", upload: "upload", people: "people", settings: "settings", "environment-status": "environment-status" } );
 
 /**
  * The studio. Its screens come with the tasks that build them; until then it is the framework's shell, its sign-in and
@@ -53,6 +54,8 @@ class StudioManager extends TiWebAppManager {
      */
     constructor() {
         super( "studio" );
+        // Gates the HTML only: `development`, `development-version` and `changelog-save` check the role, and the spec, themselves.
+        this.addFragment( "development", { title: "Development", path: "fragments/frame-development.html", roles: [ SESSION_ROLE.editor, SESSION_ROLE.reader, SESSION_ROLE.approver ] } );
         // Gates the HTML only: `upload-specs` and the upload route check the role, and the editor's specs, themselves.
         this.addFragment( "upload", { title: "Upload", path: "fragments/frame-upload.html", roles: [ SESSION_ROLE.editor ] } );
         // Gates the HTML only: `people` as data and `people-grants` as a service check the role themselves (#studio/people).
@@ -93,8 +96,9 @@ class StudioManager extends TiWebAppManager {
 
     /**
      * Answers the studio's own views and the framework's: `studio-home` is the landing screen's data, `upload-specs` the
-     * Upload screen's, and `config` is the framework's answer with a `studio` block that says whether the person is an
-     * admin or an editor, which the sidebar reads to show their entries. Every other view is the framework's.
+     * Upload screen's, `development` and `development-version` the Development screen's, and `config` is the framework's
+     * answer with a `studio` block that says whether the person is an admin, an editor or a reader of development versions,
+     * which the sidebar reads to show their entries. Every other view is the framework's.
      *
      * @method
      * @param {Object} session
@@ -121,6 +125,12 @@ class StudioManager extends TiWebAppManager {
         if ( view === "upload-specs" ) {
             return uploadSpecsView( context.instance.db, session, options.language, context.instance.uploadLimits );
         }
+        if ( view === "development" ) {
+            return developmentView( context.instance.db, session, options.language );
+        }
+        if ( view === "development-version" ) {
+            return developmentVersionView( context.instance.db, session, options.query && options.query.spec, options.language );
+        }
         if ( view === "people" ) {
             return peopleView( context.instance.db, session, options.language );
         }
@@ -133,14 +143,15 @@ class StudioManager extends TiWebAppManager {
         const answer = await super.processDataRequest( session, view, options );
         // `/app/config` is unprotected, so `session.user` may be absent: nobody is then an admin.
         // `sidebarNavMapping` is the sidebar's screen-to-entry table, which keeps the entry lit after a reload.
-        // `editor` shows an editor's entries; the screens and services behind them check `studio:editor` themselves.
-        return view === "config" ? { ...answer, studio: { admin: isStudioAdmin( roles ), editor: isEditor( roles ) }, sidebarNavMapping: SIDEBAR_ENTRY } : answer;
+        // `editor` shows an editor's entries, and `development` the entry of a person who reads development versions (an editor, a
+        // reader or an approver); the screens and services behind them check their roles themselves.
+        return view === "config" ? { ...answer, studio: { admin: isStudioAdmin( roles ), editor: isEditor( roles ), development: readsDevelopment( roles ) }, sidebarNavMapping: SIDEBAR_ENTRY } : answer;
     }
 
     /**
      * Answers the studio's own services: `people-grants` replaces what one person holds, `settings-save` the self-approval setting, and
-     * `status-set`, `maintenance-add` and `maintenance-cancel` the environments' status. Every other service is the
-     * framework's.
+     * `status-set`, `maintenance-add` and `maintenance-cancel` the environments' status, and `changelog-save` the corrections to a
+     * development version's changelog. Every other service is the framework's.
      *
      * @method
      * @param {Object} session
@@ -153,6 +164,11 @@ class StudioManager extends TiWebAppManager {
     async processServiceRequest( session, service, params ) {
         if ( service === "people-grants" ) {
             await changeGrants( context.instance.db, session, params );
+            return {};
+        }
+        // Checks the editor role, and the version's spec, itself.
+        if ( service === "changelog-save" ) {
+            await saveChangelog( context.instance.db, session, params );
             return {};
         }
         // Each of these checks the admin role itself: nothing here is gated but by that check.

@@ -19,7 +19,7 @@
  * Accessibility in real Chromium (plan 8a, Task 9; design record §8.5, EN 301 549): every kind of page, in both languages
  * where it has two, is opened in a browser and checked by axe against WCAG 2.1 A and AA. A rule is never switched off and
  * no element is excluded: a violation is fixed in the page or the stylesheet that has it. The studio's staff screens are
- * checked signed in, in both languages (plan 9a, Task 7); Upload as an editor, also after a check (plan 9b).
+ * checked signed in, in both languages (plan 9a, Task 7); Upload as an editor, also after a check, and Development, also with a changelog open (plan 9b).
  */
 
 const { after, before, describe, it } = require( "node:test" );
@@ -114,7 +114,7 @@ describe( "Accessibility, in Chromium", { skip: !SEEDED && "the portal's seed is
             context.skip( skip );
             return;
         }
-        const people = [ [ "admin", [ "/studio/", "/app/people", "/app/settings", "/app/environment-status" ] ], [ "editor", [ "/app/upload" ] ], [ "nobody", [ "/studio/" ] ] ];
+        const people = [ [ "admin", [ "/studio/", "/app/people", "/app/settings", "/app/environment-status" ] ], [ "editor", [ "/app/upload", "/app/development" ] ], [ "nobody", [ "/studio/" ] ] ];
         const found = [];
         for ( const [ username ] of people ) {
             await signIn( portal.url, username );
@@ -126,6 +126,14 @@ describe( "Accessibility, in Chromium", { skip: !SEEDED && "the portal's seed is
         const list = structuredClone( await seedContent( "CL008", SEED.nomenclatures ) );
         list.list.entries.push( { ...structuredClone( list.list.entries[ 0 ] ), key: "9999", description: { bg: "Тeст", en: "Test" }, since: "1.5.0", validUntil: "1.0.0" } );
         const checkedFile = Buffer.from( codeListCsv( list ) );
+        // The seed's development version of the business rules gets a change with no English text, so that its changelog is drawn with an
+        // entry, its form and a mark for the missing translation.
+        const editorSession = await signIn( portal.url, "editor" );
+        const asEditor = { accept: "application/json", cookie: editorSession.cookie };
+        const developing = ( await ( await fetch( new URL( "/app/development", portal.url ), { headers: asEditor } ) ).json() ).data.versions.find( ( one ) => one.spec === "rules" );
+        const added = await fetch( new URL( "/app/changelog-save", portal.url ), { method: "POST", headers: { ...asEditor, "content-type": "application/json", "x-xsrf-token": editorSession.token, origin: portal.url },
+            body: JSON.stringify( { version: developing.version, corrections: [ { add: { category: "breaking", textBg: "Синтетична промяна за проверката", textEn: null } } ] } ) } );
+        assert.equal( added.status, 200, await added.text() );
         const analyse = async ( staffPage, label ) => {
             const result = await new AxeBuilder( { page: staffPage } ).withTags( TAGS ).analyze();
             for ( const one of result.violations ) {
@@ -159,6 +167,13 @@ describe( "Accessibility, in Chromium", { skip: !SEEDED && "the portal's seed is
                         await staffPage.waitForSelector( "#ti-upload-result li" );
                         await staffPage.waitForLoadState( "networkidle" );
                         await analyse( staffPage, `${ username } ${ language } ${ address } (checked)` );
+                    }
+                    // Development once more with a version's changelog open: its anomalies, its form and its marks (plan 9b).
+                    if ( address === "/app/development" ) {
+                        await staffPage.click( "#ti-development-list tbody button" );
+                        await staffPage.waitForSelector( "#ti-development-entries textarea" );
+                        await staffPage.waitForLoadState( "networkidle" );
+                        await analyse( staffPage, `${ username } ${ language } ${ address } (a changelog open)` );
                     }
                 }
                 await browserContext.close();

@@ -1,0 +1,240 @@
+/*
+ * health-dev-portal — the developer portal of the Bulgarian National Health Information System (НЗИС).
+ * Copyright © 2026 the health-dev-portal contributors
+ *
+ * Licensed under the EUPL, Version 1.2 or – as soon they will be approved by the European Commission – subsequent
+ * versions of the EUPL (the "Licence"); you may not use this work except in compliance with the Licence.
+ * You may obtain a copy of the Licence at:
+ *
+ *     https://interoperable-europe.ec.europa.eu/collection/eupl/eupl-text-eupl-12
+ *
+ * Unless required by applicable law or agreed to in writing, software distributed under the Licence is distributed
+ * on an "AS IS" basis, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the Licence for the specific language governing permissions and limitations under the Licence.
+ *
+ * SPDX-License-Identifier: EUPL-1.2
+ */
+
+/*
+ * The Development screen (plan 9b, Task 7): the development versions a person may see, one version's anomalies and
+ * changelog, and the save of an editor's corrections to that changelog. Non-public versions are read through the data
+ * layer's functions only, never through `published.js`, which is the public site's. Who sees a version is decided by
+ * `canSeeSpec`, and who edits it by the editor's own specs, never by the session's limit read directly.
+ */
+
+const exceptions = require( "@ti-engine/core/exceptions" );
+const { StaleEntryError, correctChangelog, loadEntries } = require( "@health-dev-portal/data/changelog" );
+const { listConflicts } = require( "@health-dev-portal/data/carry" );
+const { listDevelopment } = require( "@health-dev-portal/data/development" );
+const { submissionRefusals } = require( "@health-dev-portal/data/releases" );
+const { loadAnomalies } = require( "@health-dev-portal/data/versions" );
+const { CHANGE_CATEGORY, RELEASE_STATUS } = require( "@health-dev-portal/spec-model/kinds" );
+const { specName } = require( "#spec-names" );
+const { namesOf } = require( "#studio/people" );
+const { refusalOf, refuse } = require( "#studio/refusals" );
+const { canSeeSpec, editorSpecsOf, requireDevelopmentReader, requireEditor, requireSpecOf } = require( "#studio/roles" );
+const { formatSofia } = require( "#studio/sofia-time" );
+
+const CATEGORIES = Object.freeze( Object.values( CHANGE_CATEGORY ) );
+const isObject = ( value ) => value !== null && typeof value === "object" && !Array.isArray( value );
+const isText = ( value ) => value === null || typeof value === "string";
+const isBlank = ( value ) => typeof value !== "string" || value.trim() === "";
+
+// An entry as the screen reads it: the stored columns it shows, and which of the two languages its text lacks, so that a
+// translation still to be written is marked and not mistaken for an entry that says nothing. `revision` is what a save
+// names, to be refused if the entry has changed since.
+const entryOf = ( entry ) => ( {
+    id: entry.id,
+    revision: entry.revision,
+    category: entry.category,
+    origin: entry.origin,
+    target: entry.target_kind ? { kind: entry.target_kind, identity: entry.target_identity } : null,
+    before: entry.before_value,
+    after: entry.after_value,
+    textBg: entry.text_bg,
+    textEn: entry.text_en,
+    dropped: entry.dropped,
+    flagged: entry.flagged,
+    missing: [ ...( isBlank( entry.text_bg ) ? [ "bg" ] : [] ), ...( isBlank( entry.text_en ) ? [ "en" ] : [] ) ]
+} );
+
+// Whether a version is with the approver: its changelog is what the approver reviews, so it is not corrected meanwhile.
+const underReview = ( release ) => release !== null && release.status === RELEASE_STATUS.REVIEW;
+
+/**
+ * The Development screen's list: every development version the person may see, with its spec, its base, its release
+ * status, its anomalies counted by level and its last upload (who, when in Sofia time, and the file's name).
+ *
+ * @method
+ * @param {Object} db The portal's database.
+ * @param {Object} session The requesting session.
+ * @param {string} [language] The screen's language, for the spec's name and the time; Bulgarian without one.
+ * @returns {Promise<{versions: Array<{version: string, spec: string, name: string, kind: string, base: string|null, release: ({id: string, status: string}|null),
+ *     anomalies: {blocking: number, warning: number}, lastUpload: ({by: string, atText: string, file: (string|null)}|null)}>}>} In the order of the specs.
+ * @throws {TiException} `E_SEC_UNAUTHORIZED_ACCESS` (403) unless the session is an editor's, a reader's or an approver's.
+ * @public
+ */
+module.exports.developmentView = async ( db, session, language = "bg" ) => {
+    requireDevelopmentReader( session );
+    const lang = language === "en" ? "en" : "bg";
+    const [ listed, names ] = await Promise.all( [ listDevelopment( db ), namesOf( db ) ] );
+    return {
+        versions: listed.filter( ( one ) => canSeeSpec( session, one.spec ) ).map( ( one ) => ( {
+            version: one.version,
+            spec: one.spec,
+            name: specName( one.spec, lang ),
+            kind: one.kind,
+            base: one.baseNumber,
+            release: one.release,
+            anomalies: one.anomalies,
+            lastUpload: one.lastUpload === null ? null : {
+                by: names.get( one.lastUpload.actor ) || one.lastUpload.actor,
+                atText: formatSofia( one.lastUpload.at, lang, { time: true } ),
+                file: one.lastUpload.file ? one.lastUpload.file.name : null
+            }
+        } ) )
+    };
+};
+
+/**
+ * One development version's screen: its anomalies, its changelog entries each with the revision a save names, how many
+ * conflicts with approved changes are open, and whether it can be submitted, and if not, by which rules.
+ *
+ * Whether it can be submitted is the data layer's own check, the one `submitRelease` applies: the rules are kept there
+ * and read here, so that none is copied into the portal.
+ *
+ * @method
+ * @param {Object} db The portal's database.
+ * @param {Object} session The requesting session.
+ * @param {string} spec The spec whose development version is wanted.
+ * @param {string} [language] The screen's language, for the spec's name; Bulgarian without one.
+ * @returns {Promise<{version: string, spec: string, name: string, kind: string, release: ({id: string, status: string}|null), editable: boolean,
+ *     categories: string[], anomalies: Object[], entries: Object[], conflicts: number, canSubmit: boolean, blockers: string[]}>} `editable` is
+ *     whether this person may correct it now: an editor of the spec, and the version not under review. `blockers` names the
+ *     rules (`released`, `blocking`, `conflict`) that keep it from being submitted, none when `canSubmit`.
+ * @throws {TiException} `E_SEC_UNAUTHORIZED_ACCESS` (403) for a person who reads no development version, or not this spec's;
+ *     `E_WEB_INVALID_REQUEST_BODY` 422 with no spec, and 404 with `studio.refused.no-version` when the spec has no development version.
+ * @public
+ */
+module.exports.developmentVersionView = async ( db, session, spec, language = "bg" ) => {
+    requireDevelopmentReader( session );
+    if ( typeof spec !== "string" || spec === "" ) {
+        throw refuse( "studio.refused.unknown-spec" );
+    }
+    // Before looking for it: a person who may not see the spec is not told whether it has a version.
+    if ( !canSeeSpec( session, spec ) ) {
+        throw exceptions.raise( exceptions.exceptionCode.E_SEC_UNAUTHORIZED_ACCESS, null, exceptions.httpCode.C_403 );
+    }
+    const found = ( await listDevelopment( db ) ).find( ( one ) => one.spec === spec );
+    if ( !found ) {
+        throw refuse( "studio.refused.no-version", exceptions.httpCode.C_404 );
+    }
+    const [ anomalies, entries, conflicts, refusals ] = await Promise.all( [ loadAnomalies( db, found.version ), loadEntries( db, found.version ),
+        listConflicts( db, found.version ), submissionRefusals( db, found.version ) ] );
+    const own = editorSpecsOf( session );
+    return {
+        version: found.version,
+        spec: found.spec,
+        name: specName( found.spec, language === "en" ? "en" : "bg" ),
+        kind: found.kind,
+        release: found.release,
+        editable: ( own === null || own.includes( found.spec ) ) && !underReview( found.release ),
+        categories: [ ...CATEGORIES ],
+        anomalies: anomalies.map( ( anomaly ) => ( { type: anomaly.type, level: anomaly.level, message: anomaly.message, sheet: anomaly.sheet, row: anomaly.row,
+            column: anomaly.column, item: anomaly.item } ) ),
+        entries: entries.map( entryOf ),
+        conflicts: conflicts.length,
+        canSubmit: refusals.length === 0,
+        blockers: [ ...new Set( refusals.map( ( refusal ) => refusal.rule ) ) ]
+    };
+};
+
+// One correction of an entry or one to add, checked for the shape `correctChangelog` documents and rebuilt from the fields it
+// knows, so that nothing else reaches the data layer or the edit log. The data layer's shape errors are `TypeError`s, which
+// `refusalOf` leaves unmapped on purpose, so that a programming bug stays a 500: a body from a crafted request is refused here,
+// as a refusal of its own, and never meets them.
+const correctionOf = ( correction ) => {
+    if ( !isObject( correction ) ) {
+        throw refuse( "studio.refused.bad-correction" );
+    }
+    const keys = Object.keys( correction );
+    if ( keys.includes( "add" ) ) {
+        const { add } = correction;
+        if ( keys.length !== 1 || !isObject( add ) || Object.keys( add ).some( ( key ) => ![ "category", "textBg", "textEn", "target", "identity" ].includes( key ) ) ) {
+            throw refuse( "studio.refused.bad-correction" );
+        }
+        if ( !CATEGORIES.includes( add.category ) ) {
+            throw refuse( "studio.refused.change-category" );
+        }
+        if ( ![ add.textBg, add.textEn ].every( ( text ) => text === undefined || isText( text ) ) || ![ add.target, add.identity ].every( ( one ) => one === undefined || typeof one === "string" ) ) {
+            throw refuse( "studio.refused.bad-correction" );
+        }
+        return { add: Object.fromEntries( Object.entries( add ).filter( ( [ , value ] ) => value !== undefined ) ) };
+    }
+    const fields = [ "category", "textBg", "textEn", "dropped" ];
+    if ( keys.some( ( key ) => ![ "entry", "revision", ...fields ].includes( key ) ) || typeof correction.entry !== "string" || correction.entry === "" || !Number.isInteger( correction.revision ) ) {
+        throw refuse( "studio.refused.bad-correction" );
+    }
+    if ( correction.category !== undefined && !CATEGORIES.includes( correction.category ) ) {
+        throw refuse( "studio.refused.change-category" );
+    }
+    if ( ![ correction.textBg, correction.textEn ].every( ( text ) => text === undefined || isText( text ) ) || ( correction.dropped !== undefined && typeof correction.dropped !== "boolean" ) ) {
+        throw refuse( "studio.refused.bad-correction" );
+    }
+    if ( !fields.some( ( field ) => correction[ field ] !== undefined ) ) {
+        throw refuse( "studio.refused.entry-unchanged" );
+    }
+    return Object.fromEntries( [ "entry", "revision", ...fields ].filter( ( key ) => correction[ key ] !== undefined ).map( ( key ) => [ key, correction[ key ] ] ) );
+};
+
+// The body of a save, checked and rebuilt.
+const savedBody = ( params ) => {
+    if ( !isObject( params ) || typeof params.version !== "string" || params.version === "" || !Array.isArray( params.corrections ) ) {
+        throw refuse( "studio.refused.bad-changelog-body" );
+    }
+    if ( params.corrections.length === 0 ) {
+        throw refuse( "studio.refused.no-corrections" );
+    }
+    const corrections = params.corrections.map( correctionOf );
+    const entries = corrections.filter( ( correction ) => correction.entry !== undefined ).map( ( correction ) => correction.entry );
+    if ( new Set( entries ).size !== entries.length ) {
+        throw refuse( "studio.refused.entry-twice" );
+    }
+    return { version: params.version, corrections: corrections };
+};
+
+// The answer to a save refused as stale: the entry as it is now, re-read with its revision, so that the screen shows it in place of the
+// one it edited; or, when a refresh deleted it, its ID and `gone`, since there is nothing left to show.
+const staleRefusal = async ( db, versionId, error ) => {
+    const now = ( await loadEntries( db, versionId ) ).find( ( entry ) => entry.id === error.entry );
+    return refuse( "studio.refused.stale", exceptions.httpCode.C_409, now ? { entry: entryOf( now ) } : { entry: error.entry, gone: true } );
+};
+
+/**
+ * Saves an editor's corrections to a development version's changelog, all in one batch or none, recording who saved it.
+ *
+ * @method
+ * @param {Object} db The portal's database.
+ * @param {Object} session The requesting session.
+ * @param {{version: string, corrections: Array<Object>}} params The version's ID, and the corrections as `correctChangelog` documents them:
+ *     an entry's `{ entry, revision, category?, textBg?, textEn?, dropped? }` or `{ add: { category, textBg, textEn, target?, identity? } }`.
+ * @returns {Promise<void>}
+ * @throws {TiException} `E_SEC_UNAUTHORIZED_ACCESS` (403) unless the session edits this version's spec; 422 with a `studio.refused.*` label for a
+ *     body that is not that shape or a version under review; 404 `studio.refused.no-version` for a version that is not a development version;
+ *     409 `studio.refused.stale` when an entry changed since it was read, whose `data` carries `entry`, as it is now, or `{ entry: <id>, gone: true }`.
+ * @public
+ */
+module.exports.saveChangelog = async ( db, session, params ) => {
+    requireEditor( session );
+    const { version, corrections } = savedBody( params );
+    const found = ( await listDevelopment( db ) ).find( ( one ) => one.version === version );
+    if ( !found ) {
+        throw refuse( "studio.refused.no-version", exceptions.httpCode.C_404 );
+    }
+    requireSpecOf( session, found.spec );
+    try {
+        await correctChangelog( db, version, corrections, { actor: ( session.studio && session.studio.key ) || "", now: new Date() } );
+    } catch ( error ) {
+        throw error instanceof StaleEntryError ? await staleRefusal( db, version, error ) : refusalOf( error );
+    }
+};

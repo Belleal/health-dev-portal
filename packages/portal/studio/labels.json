@@ -2,6 +2,7 @@
     "interface": {
         "topbar": {
             "dashboard": { "bg": "Начало", "en": "Home" },
+            "development": { "bg": "Версии в разработка", "en": "Development versions" },
             "upload": { "bg": "Качване", "en": "Upload a workbook" },
             "people": { "bg": "Хора", "en": "People" },
             "settings": { "bg": "Настройки", "en": "Settings" },
@@ -23,6 +24,9 @@
             "unknown-role": { "bg": "Тази роля не е позната.", "en": "That role is not known." },
             "role-every-spec": { "bg": "Тази роля важи за всички спецификации, не за една.", "en": "That role holds for every spec, not for one." },
             "unknown-spec": { "bg": "Тази спецификация не е позната.", "en": "That spec is not known." },
+            "bad-changelog-body": { "bg": "Записът не е във вида, който екранът праща: версия и списък с поправки.", "en": "The save is not in the form the screen sends: a version and a list of corrections." },
+            "no-corrections": { "bg": "Няма поправки за записване.", "en": "There are no corrections to save." },
+            "bad-correction": { "bg": "Поправка не е във вида, който екранът праща: запис с неговата ревизия и полетата, които се променят, или запис за добавяне.", "en": "A correction is not in the form the screen sends: an entry with its revision and the fields to change, or an entry to add." },
             "editor-both": { "bg": "Редакторът има всички спецификации или назовани, не и двете.", "en": "An editor holds every spec or named ones, not both." },
             "unknown-person": { "bg": "Този човек не е влизал в студиото.", "en": "That person has not signed in to the studio." },
             "grants-not-list": { "bg": "Ролите се подават като списък.", "en": "The roles are given as a list." },
@@ -90,6 +94,7 @@
         },
         "nav": {
             "home": { "bg": "Начало", "en": "Home" },
+            "development": { "bg": "Версии в разработка", "en": "Development versions" },
             "upload": { "bg": "Качване", "en": "Upload a workbook" },
             "people": { "bg": "Хора", "en": "People" },
             "settings": { "bg": "Настройки", "en": "Settings" },
@@ -191,6 +196,81 @@
             "no-anomalies": { "bg": "Няма аномалии.", "en": "No anomalies." },
             "more": { "bg": "Още, които не са показани:", "en": "More not shown:" },
             "no-specs": { "bg": "Нямате спецификация, в която да качвате.", "en": "You have no spec to upload into." }
+        },
+        "development": {
+            "eyebrow": { "bg": "Редактиране", "en": "Editing" },
+            "title": { "bg": "Версии в разработка", "en": "Development versions" },
+            "intro": {
+                "bg": "Версиите в разработка, които можете да виждате: аномалиите им и списъкът с промени, който се подава за преглед заедно с тях. Редакторът на спецификацията поправя текстовете на промените.",
+                "en": "The development versions you may see: their anomalies, and the changelog that goes to review with them. A spec's editor corrects the changes' texts."
+            },
+            "none": { "bg": "Няма версии в разработка, които да можете да виждате.", "en": "There are no development versions you may see." },
+            "list-title": { "bg": "Версии в разработка", "en": "Development versions" },
+            "col-spec": { "bg": "Спецификация", "en": "Spec" },
+            "col-kind": { "bg": "Вид", "en": "Kind" },
+            "col-base": { "bg": "Основа", "en": "Based on" },
+            "col-release": { "bg": "Издание", "en": "Release" },
+            "col-anomalies": { "bg": "Аномалии", "en": "Anomalies" },
+            "col-upload": { "bg": "Последно качване", "en": "Last upload" },
+            "col-open": { "bg": "Действие", "en": "Action" },
+            "open": { "bg": "Отвори", "en": "Open" },
+            "no-base": { "bg": "няма", "en": "none" },
+            "no-upload": { "bg": "Нищо не е качвано", "en": "Nothing uploaded" },
+            "no-file": { "bg": "файл не е записан", "en": "no file recorded" },
+            "status": {
+                "none": { "bg": "Не е в издание", "en": "Not in a release" },
+                "review": { "bg": "За преглед", "en": "Under review" },
+                "returned": { "bg": "Върнато", "en": "Returned" }
+            },
+            "back": { "bg": "Всички версии в разработка", "en": "All development versions" },
+            "version-title": { "bg": "Версия в разработка на", "en": "Development version of" },
+            "conflicts": { "bg": "Неразрешени конфликти с одобрени промени", "en": "Open conflicts with approved changes" },
+            "submit-yes": { "bg": "Може да се подаде за преглед.", "en": "It can be submitted for review." },
+            "submit-no": { "bg": "Не може да се подаде за преглед:", "en": "It cannot be submitted for review:" },
+            "blocker": {
+                "released": { "bg": "вече е в издание", "en": "it is in a release already" },
+                "blocking": { "bg": "има блокираща аномалия", "en": "it has a blocking anomaly" },
+                "conflict": { "bg": "има неразрешен конфликт", "en": "it has an open conflict" }
+            },
+            "anomalies": { "bg": "Аномалии", "en": "Anomalies" },
+            "changelog": { "bg": "Списък с промени", "en": "Changelog" },
+            "changelog-empty": { "bg": "Списъкът с промени е празен.", "en": "The changelog is empty." },
+            "read-only": { "bg": "Можете да четете списъка с промени, но не и да го променяте.", "en": "You can read this changelog, not change it." },
+            "under-review": { "bg": "Версията е за преглед при одобряващия: списъкът с промени не се променя, докато не бъде върната.", "en": "The version is with the approver: its changelog is not changed until it is returned." },
+            "entry": { "bg": "Промяна", "en": "Change" },
+            "category": { "bg": "Вид на промяната", "en": "Category" },
+            "categories": {
+                "breaking": { "bg": "Нарушаваща съвместимостта", "en": "Breaking" },
+                "dropped-plan": { "bg": "Отпаднала от плана", "en": "Dropped from the plan" },
+                "non-breaking": { "bg": "Ненарушаваща съвместимостта", "en": "Non-breaking" }
+            },
+            "target": { "bg": "Засяга", "en": "Concerns" },
+            "before": { "bg": "Преди", "en": "Before" },
+            "after": { "bg": "След", "en": "After" },
+            "origin": { "bg": "Произход", "en": "Origin" },
+            "origins": {
+                "detected": { "bg": "открита от портала", "en": "detected by the portal" },
+                "editor": { "bg": "добавена от редактор", "en": "added by an editor" },
+                "edited": { "bg": "открита и поправена от редактор", "en": "detected and corrected by an editor" },
+                "imported": { "bg": "пренесена от публикуваната работна книга", "en": "carried from the published workbook" }
+            },
+            "text-bg": { "bg": "Текст на български", "en": "Text in Bulgarian" },
+            "text-en": { "bg": "Текст на английски", "en": "Text in English" },
+            "dropped": { "bg": "Отпаднала: не се показва в публикуваните промени", "en": "Dropped: not shown in the published changes" },
+            "mark-dropped": { "bg": "Отпаднала", "en": "Dropped" },
+            "mark-flagged": { "bg": "За проверка", "en": "To check" },
+            "mark-missing-bg": { "bg": "Липсва текст на български", "en": "Bulgarian text missing" },
+            "mark-missing-en": { "bg": "Липсва текст на английски", "en": "English text missing" },
+            "mark-edited": { "bg": "Поправена, още не е записана", "en": "Corrected, not saved yet" },
+            "save": { "bg": "Запиши поправките", "en": "Save corrections" },
+            "discard": { "bg": "Откажи поправките", "en": "Discard corrections" },
+            "saving": { "bg": "Записване…", "en": "Saving…" },
+            "saved": { "bg": "Поправките са записани.", "en": "The corrections are saved." },
+            "nothing-to-save": { "bg": "Няма поправки за записване.", "en": "There are no corrections to save." },
+            "discarded": { "bg": "Поправките са отказани.", "en": "The corrections are discarded." },
+            "save-first": { "bg": "Запишете или откажете поправките си първо.", "en": "Save or discard your corrections first." },
+            "stale-changed": { "bg": "Тази промяна е била променена, след като я отворихте. Показана е новата ѝ версия вместо вашата поправка; останалите ви поправки са запазени и още не са записани.", "en": "This change was altered after you opened it. Its newer version is shown in place of your correction; your other corrections are kept and not saved yet." },
+            "stale-gone": { "bg": "Тази промяна вече я няма: качване я е премахнало, след като я отворихте. Останалите ви поправки са запазени и още не са записани.", "en": "This change is gone: an upload removed it after you opened it. Your other corrections are kept and not saved yet." }
         },
         "people": {
             "eyebrow": { "bg": "Администрация", "en": "Administration" },

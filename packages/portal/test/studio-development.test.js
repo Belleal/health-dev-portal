@@ -1,0 +1,480 @@
+/*
+ * health-dev-portal — the developer portal of the Bulgarian National Health Information System (НЗИС).
+ * Copyright © 2026 the health-dev-portal contributors
+ *
+ * Licensed under the EUPL, Version 1.2 or – as soon they will be approved by the European Commission – subsequent
+ * versions of the EUPL (the "Licence"); you may not use this work except in compliance with the Licence.
+ * You may obtain a copy of the Licence at:
+ *
+ *     https://interoperable-europe.ec.europa.eu/collection/eupl/eupl-text-eupl-12
+ *
+ * Unless required by applicable law or agreed to in writing, software distributed under the Licence is distributed
+ * on an "AS IS" basis, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the Licence for the specific language governing permissions and limitations under the Licence.
+ *
+ * SPDX-License-Identifier: EUPL-1.2
+ */
+
+/*
+ * The Development screen and the changelog's save (plan 9b, Task 7), against a real server on a copy of the seed: who
+ * sees which development version, what a version shows of its anomalies and changelog, and a save that writes every
+ * correction or none, records who made it, and is refused as stale when an entry changed since it was read, with the
+ * entry as it is now. Two lists are uploaded through the Upload route, as an editor does, so the changelog is the
+ * portal's own; the corrections go through `/app/changelog-save`, as the screen sends them.
+ */
+
+/* global document -- the function handed to `waitForFunction` runs in the browser. */
+
+const { after, before, describe, it } = require( "node:test" );
+const assert = require( "node:assert/strict" );
+// First: it sets the environment ti-engine reads as it loads.
+const { IN_CI, SEED, SEEDED, seedContent, startPortal } = require( "./support/server" );
+const { grant, signIn } = require( "./support/staff" );
+const { openDatabase } = require( "@health-dev-portal/data/database" );
+const { loadEntries } = require( "@health-dev-portal/data/changelog" );
+const { submissionRefusals, submitRelease } = require( "@health-dev-portal/data/releases" );
+const { EVERY_SPEC, ROLE } = require( "@health-dev-portal/data/staff" );
+const { findVersion } = require( "@health-dev-portal/data/versions" );
+const { codeListCsv } = require( "@health-dev-portal/spec-model/downloads" );
+
+// A list as the seed published it, with its last description changed to `text` and one entry added: what an editor uploads.
+const changedList = async ( spec, text ) => {
+    const content = structuredClone( await seedContent( spec, SEED.nomenclatures ) );
+    const entries = content.list.entries;
+    entries[ entries.length - 1 ].description.bg = text;
+    entries.push( { ...structuredClone( entries[ entries.length - 1 ] ), key: "9999", description: { bg: "Синтетичен запис за тестовете", en: "A synthetic entry for the tests" } } );
+    return content;
+};
+
+describe( "The Development screen and the changelog's save", { skip: !SEEDED && "build the seed first: npm run fixtures:fetch, then npm test --workspace packages/portal" }, () => {
+
+    let portal;
+    const sessions = new Map();
+    before( async () => {
+        portal = await startPortal();
+        const everyone = [ "editor", "editor-cl009", "reader", "approver", "nobody", "admin" ];
+        for ( const username of everyone ) {
+            await signIn( portal.url, username );
+        }
+        await grant( portal.database, "editor", [ { role: ROLE.EDITOR, spec: EVERY_SPEC } ] );
+        await grant( portal.database, "editor-cl009", [ { role: ROLE.EDITOR, spec: "CL009" } ] );
+        await grant( portal.database, "reader", [ { role: ROLE.READER, spec: EVERY_SPEC } ] );
+        await grant( portal.database, "approver", [ { role: ROLE.APPROVER, spec: EVERY_SPEC } ] );
+        await grant( portal.database, "admin", [ { role: ROLE.ADMIN, spec: EVERY_SPEC } ] );
+        for ( const username of everyone ) {
+            sessions.set( username, await signIn( portal.url, username ) );
+        }
+        for ( const spec of [ "CL009", "CL008" ] ) {
+            await load( spec, await changedList( spec, "Синтетично променено описание за тестовете" ) );
+        }
+    } );
+    after( async () => {
+        if ( portal ) {
+            await portal.stop();
+        }
+    } );
+
+    const withDatabase = async ( work ) => {
+        const db = await openDatabase( `sqlite:${ portal.database }` );
+        try {
+            return await work( db );
+        } finally {
+            await db.close();
+        }
+    };
+    // A list loaded into its development version through the Upload route, as the editor does.
+    const load = async ( spec, content ) => {
+        const response = await fetch( `${ portal.url }/app/upload/${ spec }?step=load`, { method: "POST", redirect: "manual",
+            headers: { accept: "application/json", "content-type": "application/octet-stream", "x-upload-name": encodeURIComponent( `${ spec }.csv` ),
+                cookie: sessions.get( "editor" ).cookie, "x-xsrf-token": sessions.get( "editor" ).token, origin: portal.url },
+            body: Buffer.from( codeListCsv( content ) ) } );
+        assert.equal( response.status, 200, `${ spec } loaded: ${ await response.clone().text() }` );
+    };
+    const view = ( name, session ) => fetch( `${ portal.url }/app/${ name }`, { redirect: "manual", headers: { accept: "application/json", cookie: session.cookie } } );
+    const dataOf = async ( response, message ) => {
+        assert.equal( response.status, 200, `${ message }: ${ await response.clone().text() }` );
+        assert.equal( response.headers.get( "cache-control" ), "no-store", `${ message }: cache` );
+        const body = await response.json();
+        assert.equal( body.isSuccessful, true, message );
+        return body.data;
+    };
+    const versionOf = ( spec, username = "editor" ) => view( `development-version?spec=${ spec }`, sessions.get( username ) ).then( ( response ) => dataOf( response, `${ spec } as ${ username }` ) );
+    const save = ( username, body ) => fetch( `${ portal.url }/app/changelog-save`, { method: "POST", redirect: "manual",
+        headers: { accept: "application/json", "content-type": "application/json", cookie: sessions.get( username ).cookie, "x-xsrf-token": sessions.get( username ).token, origin: portal.url },
+        body: JSON.stringify( body ) } );
+    // A refusal as the screen reads it: its status, and the reason as a label key, with whatever data it carries. Its caching is the
+    // framework's own error path (`private, no-cache`), as for any other refusal, so it is not asserted here.
+    const refusalOf = async ( response, status, details, message ) => {
+        assert.equal( response.status, status, `${ message }: ${ await response.clone().text() }` );
+        const body = await response.json();
+        assert.equal( body.isSuccessful, false, message );
+        if ( details !== undefined ) {
+            assert.equal( body.exception.data && body.exception.data.details, details, message );
+        }
+        return body.exception.data || {};
+    };
+    const versionId = ( spec ) => withDatabase( async ( db ) => ( await findVersion( db, spec, { stage: "development" } ) ).id );
+    // Everything a save could write: the entries as stored, and the version's edit log.
+    const snapshot = ( spec ) => withDatabase( async ( db ) => {
+        const id = ( await findVersion( db, spec, { stage: "development" } ) ).id;
+        return JSON.stringify( [ await loadEntries( db, id ), await db.all( "SELECT edit_no, actor, edits FROM edit_log WHERE version_id = ? ORDER BY edit_no", [ id ] ) ] );
+    } );
+
+    it( "an editor sees their specs' development versions, a limited one only theirs, a reader all", async () => {
+        const specsOf = async ( username ) => ( await dataOf( await view( "development", sessions.get( username ) ), username ) ).versions.map( ( one ) => one.spec );
+        // The seed holds a development version of the business rules already; the two lists are loaded in `before`.
+        assert.deepEqual( await specsOf( "editor" ), [ "CL008", "CL009", "rules" ] );
+        assert.deepEqual( await specsOf( "editor-cl009" ), [ "CL009" ] );
+        assert.deepEqual( await specsOf( "reader" ), [ "CL008", "CL009", "rules" ] );
+        assert.deepEqual( await specsOf( "approver" ), [ "CL008", "CL009", "rules" ] );
+        // A studio admin with no other role sees none: the roles refuse the screen, and a person with no role is refused alike.
+        for ( const username of [ "admin", "nobody" ] ) {
+            assert.equal( ( await view( "development", sessions.get( username ) ) ).status, 403, username );
+        }
+        const one = ( await dataOf( await view( "development", sessions.get( "editor" ) ), "editor" ) ).versions.find( ( version ) => version.spec === "CL009" );
+        assert.equal( one.version, await versionId( "CL009" ) );
+        assert.equal( one.kind, "code-list" );
+        assert.equal( typeof one.base, "string", "its base: the number of the version it started from" );
+        assert.equal( one.release, null );
+        assert.deepEqual( Object.keys( one.anomalies ).sort(), [ "blocking", "warning" ] );
+        // Who uploaded it, as their name; when, in Sofia time; and the file.
+        assert.equal( one.lastUpload.by, "Test Editor" );
+        assert.equal( one.lastUpload.file, "CL009.csv" );
+        assert.match( one.lastUpload.atText, /\d/ );
+        assert.equal( typeof one.name, "string" );
+    } );
+
+    it( "a version shows its changelog entries with their revisions, and the anomalies, conflicts and whether it can be submitted", async () => {
+        const data = await versionOf( "CL009" );
+        assert.equal( data.spec, "CL009" );
+        assert.equal( data.version, await versionId( "CL009" ) );
+        assert.ok( data.entries.length >= 2, "one changed and one added entry, at least" );
+        for ( const entry of data.entries ) {
+            assert.ok( Number.isInteger( entry.revision ), entry.id );
+            for ( const field of [ "id", "category", "origin", "target", "before", "after", "textBg", "textEn", "dropped", "flagged", "missing" ] ) {
+                assert.ok( field in entry, `${ entry.id } has ${ field }` );
+            }
+        }
+        assert.ok( data.categories.includes( "breaking" ) );
+        assert.ok( Array.isArray( data.anomalies ) );
+        assert.equal( data.conflicts, 0 );
+        assert.equal( data.editable, true, "an editor of the spec, and not under review" );
+        // A reader reads it all and edits none of it.
+        const read = await versionOf( "CL009", "reader" );
+        assert.equal( read.editable, false );
+        assert.equal( read.entries.length, data.entries.length );
+        // A limited editor reads their own spec's, and is refused another's.
+        assert.equal( ( await versionOf( "CL009", "editor-cl009" ) ).editable, true );
+        await refusalOf( await view( "development-version?spec=CL008", sessions.get( "editor-cl009" ) ), 403, undefined, "another's spec" );
+        await refusalOf( await view( "development-version?spec=NO-SUCH", sessions.get( "editor" ) ), 404, "studio.refused.no-version", "no such development version" );
+        await refusalOf( await view( "development-version", sessions.get( "editor" ) ), 422, "studio.refused.unknown-spec", "no spec" );
+        assert.equal( ( await view( "development-version?spec=CL009", sessions.get( "nobody" ) ) ).status, 403 );
+    } );
+
+    it( "the changelog saves in one batch and records who saved it", async () => {
+        const { entries } = await versionOf( "CL009" );
+        const [ first, second ] = entries;
+        const before = await snapshot( "CL009" );
+        const response = await save( "editor", { version: await versionId( "CL009" ), corrections: [
+            { entry: first.id, revision: first.revision, textEn: "Corrected in English", textBg: "Поправено на български" },
+            { entry: second.id, revision: second.revision, category: "breaking" }
+        ] } );
+        assert.equal( response.status, 200, await response.clone().text() );
+        assert.equal( response.headers.get( "cache-control" ), "no-store" );
+        const after = await versionOf( "CL009" );
+        const now = new Map( after.entries.map( ( entry ) => [ entry.id, entry ] ) );
+        assert.equal( now.get( first.id ).textEn, "Corrected in English" );
+        assert.equal( now.get( first.id ).textBg, "Поправено на български" );
+        assert.equal( now.get( second.id ).category, "breaking" );
+        assert.equal( now.get( first.id ).revision, first.revision + 1 );
+        assert.equal( now.get( second.id ).revision, second.revision + 1 );
+        // One batch: one edit-log row, by the person's key, and none of the other entries touched.
+        const log = await withDatabase( async ( db ) => db.all( "SELECT actor, edits FROM edit_log WHERE version_id = ? ORDER BY edit_no DESC", [ await versionId( "CL009" ) ] ) );
+        assert.equal( log[ 0 ].actor, "local:editor" );
+        assert.equal( JSON.parse( log[ 0 ].edits ).changelog.length, 2 );
+        assert.equal( ( await snapshot( "CL009" ) ).length > before.length, true );
+        for ( const entry of entries.slice( 2 ) ) {
+            assert.equal( now.get( entry.id ).revision, entry.revision, "an entry the save did not name is as it was" );
+        }
+    } );
+
+    it( "a save against an entry that changed since it was read is refused with stale, and the newer entry is returned", async () => {
+        const { entries } = await versionOf( "CL009" );
+        const [ first, second ] = entries;
+        const version = await versionId( "CL009" );
+        // Someone else saves the first entry first.
+        assert.equal( ( await save( "editor-cl009", { version: version, corrections: [ { entry: first.id, revision: first.revision, textEn: "Someone else's wording" } ] } ) ).status, 200 );
+        const before = await snapshot( "CL009" );
+        const data = await refusalOf( await save( "editor", { version: version, corrections: [
+            { entry: second.id, revision: second.revision, textEn: "My wording of the second" },
+            { entry: first.id, revision: first.revision, textEn: "My wording of the first" }
+        ] } ), 409, "studio.refused.stale", "stale" );
+        assert.equal( data.entry.id, first.id, "the entry that changed, as it is now" );
+        assert.equal( data.entry.revision, first.revision + 1 );
+        assert.equal( data.entry.textEn, "Someone else's wording" );
+        assert.equal( await snapshot( "CL009" ), before, "nothing of the save is written, not even the entry that was current" );
+    } );
+
+    it( "an upload that lands between a correction's read and its save makes that save stale", async () => {
+        const read = await versionOf( "CL008" );
+        const target = read.entries.find( ( entry ) => entry.origin === "detected" && entry.category !== undefined );
+        assert.ok( target, "a detected entry to correct" );
+        // Another editor loads a file that changes the difference this entry describes, as the screen was open.
+        await load( "CL008", await changedList( "CL008", "Друго синтетично описание, качено междувременно" ) );
+        const before = await snapshot( "CL008" );
+        const data = await refusalOf( await save( "editor", { version: read.version, corrections: [ { entry: target.id, revision: target.revision, textEn: "A correction made on the old read" } ] } ),
+            409, "studio.refused.stale", "the upload landed between read and save" );
+        // The refresh either changed the entry (a newer revision) or removed it, and the answer says which.
+        if ( data.gone === true ) {
+            assert.equal( data.entry, target.id );
+        } else {
+            assert.equal( data.entry.id, target.id );
+            assert.ok( data.entry.revision > target.revision );
+        }
+        assert.equal( await snapshot( "CL008" ), before, "nothing of the save is written" );
+    } );
+
+    it( "an entry a refresh deleted is answered as gone, by its ID", async () => {
+        const { entries } = await versionOf( "CL008" );
+        const entry = entries[ 0 ];
+        // Removed as an upload that reverts its difference removes it; the screen's copy of it is the one that is stale.
+        await withDatabase( ( db ) => db.run( "DELETE FROM changelog_entries WHERE id = ?", [ entry.id ] ) );
+        const data = await refusalOf( await save( "editor", { version: await versionId( "CL008" ), corrections: [ { entry: entry.id, revision: entry.revision, textEn: "Too late" } ] } ),
+            409, "studio.refused.stale", "gone" );
+        assert.deepEqual( data.entry, entry.id );
+        assert.equal( data.gone, true );
+    } );
+
+    it( "a correction on another's spec is refused", async () => {
+        const read = await versionOf( "CL008" );
+        const entry = read.entries[ 0 ];
+        const before = await snapshot( "CL008" );
+        const refused = await save( "editor-cl009", { version: read.version, corrections: [ { entry: entry.id, revision: entry.revision, textEn: "Not mine to correct" } ] } );
+        assert.equal( refused.status, 403 );
+        for ( const username of [ "reader", "approver", "admin", "nobody" ] ) {
+            assert.equal( ( await save( username, { version: read.version, corrections: [ { entry: entry.id, revision: entry.revision, textEn: "No role to correct" } ] } ) ).status, 403, username );
+        }
+        assert.equal( await snapshot( "CL008" ), before, "nothing written" );
+    } );
+
+    it( "a missing translation is marked, and a dropped entry stays visible, marked dropped", async () => {
+        const version = await versionId( "CL009" );
+        const read = await versionOf( "CL009" );
+        const target = read.entries[ 0 ];
+        assert.equal( ( await save( "editor", { version: version, corrections: [
+            { add: { category: "non-breaking", textBg: "Добавено само на български", textEn: null } },
+            { entry: target.id, revision: target.revision, dropped: true }
+        ] } ) ).status, 200 );
+        const after = await versionOf( "CL009" );
+        const added = after.entries.find( ( entry ) => entry.textBg === "Добавено само на български" );
+        assert.deepEqual( added.missing, [ "en" ] );
+        assert.equal( added.origin, "editor" );
+        const dropped = after.entries.find( ( entry ) => entry.id === target.id );
+        assert.ok( dropped, "a dropped entry is still listed" );
+        assert.equal( dropped.dropped, true );
+        assert.equal( after.entries.length, read.entries.length + 1 );
+        // One that is whole is marked as missing nothing.
+        assert.deepEqual( after.entries.find( ( entry ) => entry.textBg && entry.textEn ).missing, [] );
+    } );
+
+    it( "a body that is not the documented shape is refused with a label, never reaches the data layer", async () => {
+        const version = await versionId( "CL009" );
+        const entry = ( await versionOf( "CL009" ) ).entries[ 0 ];
+        const before = await snapshot( "CL009" );
+        const good = { entry: entry.id, revision: entry.revision, textEn: "A wording" };
+        const malformed = [
+            [ "an empty body", {} ],
+            [ "no version", { corrections: [ good ] } ],
+            [ "a version that is a number", { version: 3, corrections: [ good ] } ],
+            [ "corrections that are none", { version: version, corrections: "all" } ],
+            [ "no corrections", { version: version, corrections: [] } ],
+            [ "a correction that is a string", { version: version, corrections: [ "textEn" ] } ],
+            [ "a correction that is null", { version: version, corrections: [ null ] } ],
+            [ "an entry with no revision", { version: version, corrections: [ { entry: entry.id, textEn: "x" } ] } ],
+            [ "a revision that is text", { version: version, corrections: [ { entry: entry.id, revision: "1", textEn: "x" } ] } ],
+            [ "a revision that is fractional", { version: version, corrections: [ { entry: entry.id, revision: 1.5, textEn: "x" } ] } ],
+            [ "an entry that is a number", { version: version, corrections: [ { entry: 7, revision: 1, textEn: "x" } ] } ],
+            [ "a category that is none", { version: version, corrections: [ { entry: entry.id, revision: entry.revision, category: "huge" } ] } ],
+            [ "a text that is a number", { version: version, corrections: [ { entry: entry.id, revision: entry.revision, textEn: 7 } ] } ],
+            [ "dropped that is text", { version: version, corrections: [ { entry: entry.id, revision: entry.revision, dropped: "yes" } ] } ],
+            [ "a correction that changes nothing", { version: version, corrections: [ { entry: entry.id, revision: entry.revision } ] } ],
+            [ "a field it does not know", { version: version, corrections: [ { entry: entry.id, revision: entry.revision, textEn: "x", position: 1 } ] } ],
+            [ "an entry corrected twice", { version: version, corrections: [ good, { ...good, textBg: "y" } ] } ],
+            [ "an entry added with no category", { version: version, corrections: [ { add: { textBg: "x", textEn: "y" } } ] } ],
+            [ "an entry added with a category that is none", { version: version, corrections: [ { add: { category: "huge", textBg: "x", textEn: "y" } } ] } ],
+            [ "an entry added that is not an object", { version: version, corrections: [ { add: "x" } ] } ],
+            [ "an addition beside an entry", { version: version, corrections: [ { ...good, add: { category: "breaking", textBg: "x", textEn: "y" } } ] } ]
+        ];
+        for ( const [ name, body ] of malformed ) {
+            const response = await save( "editor", body );
+            assert.equal( response.status, 422, `${ name }: ${ await response.clone().text() }` );
+            const refused = await refusalOf( response, 422, undefined, name );
+            assert.match( refused.details, /^studio\.refused\./, name );
+        }
+        assert.equal( await snapshot( "CL009" ), before, "nothing written" );
+        // The data layer's own refusals that an editor can meet are still mapped: an entry of another version.
+        const elsewhere = ( await versionOf( "CL008" ) ).entries[ 0 ];
+        await refusalOf( await save( "editor", { version: version, corrections: [ { entry: elsewhere.id, revision: elsewhere.revision, textEn: "x" } ] } ), 422, "studio.refused.entry-elsewhere", "another version's entry" );
+    } );
+
+    it( "a version says whether it can be submitted, and why not, by the data layer's own check", async () => {
+        const id = await versionId( "CL008" );
+        const blockersOf = async () => ( await versionOf( "CL008" ) ).blockers;
+        const first = await versionOf( "CL008" );
+        assert.deepEqual( [ first.canSubmit, first.blockers, first.conflicts ], [ true, [], 0 ] );
+        await withDatabase( ( db ) => db.run( "INSERT INTO anomalies ( version_id, anomaly_no, item_no, type, level, message, sheet, row_number, column_number, details ) VALUES ( ?, 9001, NULL, 'synthetic', 'blocking', 'A synthetic blocking anomaly', NULL, NULL, NULL, '{}' )", [ id ] ) );
+        const blocked = await versionOf( "CL008" );
+        assert.deepEqual( [ blocked.canSubmit, blocked.blockers ], [ false, [ "blocking" ] ] );
+        assert.ok( blocked.anomalies.some( ( anomaly ) => anomaly.level === "blocking" && anomaly.message === "A synthetic blocking anomaly" ) );
+        await withDatabase( ( db ) => db.run( "INSERT INTO conflicts ( id, version_id, item_key, created_at ) VALUES ( 'synthetic-conflict', ?, 'synthetic', ? )", [ id, new Date().toISOString() ] ) );
+        const conflicted = await versionOf( "CL008" );
+        assert.deepEqual( [ conflicted.canSubmit, conflicted.conflicts, await blockersOf() ], [ false, 1, [ "blocking", "conflict" ] ] );
+        // The same rules, as the submission itself applies them.
+        await withDatabase( async ( db ) => {
+            assert.deepEqual( ( await submissionRefusals( db, id ) ).map( ( reason ) => reason.rule ), [ "blocking", "conflict" ] );
+            await assert.rejects( submitRelease( db, { versions: [ id ], summary: { bg: null, en: null }, actor: "local:editor", now: new Date() } ), { name: "SubmissionRefusedError" } );
+        } );
+    } );
+
+    // Last: it leaves CL009's development version under review.
+    it( "a correction on a version under review is refused with its label, and the screen reads it as not editable", async () => {
+        const version = await versionId( "CL009" );
+        const entry = ( await versionOf( "CL009" ) ).entries[ 0 ];
+        await withDatabase( async ( db ) => submitRelease( db, { versions: [ version ], summary: { bg: "Синтетично издание за тестовете", en: "A synthetic release for the tests" },
+            actor: "local:editor", now: new Date() } ) );
+        const before = await snapshot( "CL009" );
+        await refusalOf( await save( "editor", { version: version, corrections: [ { entry: entry.id, revision: entry.revision, textEn: "Under review" } ] } ), 422, "studio.refused.under-review", "under review" );
+        assert.equal( await snapshot( "CL009" ), before, "nothing written" );
+        const reading = await versionOf( "CL009" );
+        assert.deepEqual( [ reading.editable, reading.release.status, reading.canSubmit, reading.blockers ], [ false, "review", false, [ "released" ] ] );
+        const listed = ( await dataOf( await view( "development", sessions.get( "reader" ) ), "reader" ) ).versions.find( ( one ) => one.spec === "CL009" );
+        assert.equal( listed.release.status, "review" );
+    } );
+
+    // CL008's version is still in development here: CL009's is under review by now.
+    describe( "the Development screen, in Chromium", () => {
+        let browser = null;
+        let skip = null;
+
+        before( async () => {
+            const { chromium } = require( "playwright" );
+            try {
+                browser = await chromium.launch();
+            } catch ( error ) {
+                if ( IN_CI ) {
+                    throw new Error( "Chromium is not installed: CI runs `npx playwright install --with-deps chromium` first.", { cause: error } );
+                }
+                skip = "Chromium is not installed (npx playwright install chromium)";
+            }
+            // An entry or two to correct, whatever the tests above left of CL008's changelog.
+            const version = await versionId( "CL008" );
+            const response = await save( "editor", { version: version, corrections: [
+                { add: { category: "non-breaking", textBg: "Първа добавена промяна", textEn: "A first added change" } },
+                { add: { category: "breaking", textBg: "Втора добавена промяна", textEn: "A second added change" } }
+            ] } );
+            assert.equal( response.status, 200, await response.clone().text() );
+        } );
+        after( async () => {
+            if ( browser !== null ) {
+                await browser.close();
+            }
+        } );
+
+        // The screen, signed in as the person, in English, with CL008's version open.
+        const open = async ( username ) => {
+            const context = await browser.newContext();
+            const page = await context.newPage();
+            const session = await signIn( portal.url, username );
+            await context.addCookies( session.cookie.split( "; " ).map( ( pair ) => ( { name: pair.slice( 0, pair.indexOf( "=" ) ), value: pair.slice( pair.indexOf( "=" ) + 1 ), url: portal.url } ) ) );
+            await page.goto( new URL( "/language/en", portal.url ).href );
+            await page.goto( new URL( "/app/development", portal.url ).href );
+            await page.waitForSelector( "#ti-development-list" );
+            await page.click( "#ti-development-list button[aria-label=\"Open CL008\"]" );
+            await page.waitForSelector( "#ti-development-entries" );
+            await page.waitForLoadState( "networkidle" );
+            return { context, page };
+        };
+        const saves = ( page ) => {
+            const sent = [];
+            page.on( "request", ( request ) => request.method() === "POST" && new URL( request.url() ).pathname === "/app/changelog-save" && sent.push( request.postData() ) );
+            return sent;
+        };
+        const textarea = ( entry, language ) => `#ti-development-${ language }-${ entry.id }`;
+        const said = ( page, text ) => page.waitForFunction( ( wanted ) => document.querySelector( "#ti-development-status" ).textContent.includes( wanted ), text );
+
+        it( "saves what was typed once, even when Save is pressed twice, and shows it saved", { timeout: 60000 }, async ( context ) => {
+            if ( skip !== null ) {
+                context.skip( skip );
+                return;
+            }
+            const [ first, second ] = ( await versionOf( "CL008" ) ).entries.slice( -2 );
+            const { context: browserContext, page } = await open( "editor" );
+            try {
+                const sent = saves( page );
+                await page.fill( textarea( first, "en" ), "Browser wording of the first" );
+                await page.fill( textarea( second, "bg" ), "Браузърен текст на втората" );
+                assert.equal( await page.$eval( "#ti-development-save", ( element ) => element.disabled ), false );
+                await page.evaluate( "( () => { const data = Alpine.$data( document.querySelector( '[x-data=\"tiStudioDevelopment\"]' ) ); data.save(); data.save(); } )()" );
+                await said( page, "saved" );
+                assert.equal( sent.length, 1, "one request, however often Save is pressed" );
+                const now = new Map( ( await versionOf( "CL008" ) ).entries.map( ( entry ) => [ entry.id, entry ] ) );
+                assert.equal( now.get( first.id ).textEn, "Browser wording of the first" );
+                assert.equal( now.get( second.id ).textBg, "Браузърен текст на втората" );
+                assert.equal( await page.$eval( "#ti-development-save", ( element ) => element.disabled ), true, "nothing left to save" );
+            } finally {
+                await browserContext.close();
+            }
+        } );
+
+        it( "shows the newer entry in place of a stale one, says why, and keeps the other corrections", { timeout: 60000 }, async ( context ) => {
+            if ( skip !== null ) {
+                context.skip( skip );
+                return;
+            }
+            const [ first, second ] = ( await versionOf( "CL008" ) ).entries.slice( -2 );
+            const { context: browserContext, page } = await open( "editor" );
+            try {
+                await page.fill( textarea( first, "en" ), "My wording of the first" );
+                await page.fill( textarea( second, "en" ), "My wording of the second" );
+                // Somebody else saves the first entry while this screen is open.
+                const newer = await versionOf( "CL008" );
+                const current = newer.entries.find( ( entry ) => entry.id === first.id );
+                assert.equal( ( await save( "editor", { version: newer.version, corrections: [ { entry: first.id, revision: current.revision, textEn: "Their wording of the first" } ] } ) ).status, 200 );
+                await page.click( "#ti-development-save" );
+                await said( page, "altered" );
+                assert.equal( await page.inputValue( textarea( first, "en" ) ), "Their wording of the first", "the newer entry replaces the edited one" );
+                assert.equal( await page.inputValue( textarea( second, "en" ) ), "My wording of the second", "the other correction is kept" );
+                assert.equal( await page.$eval( "#ti-development-save", ( element ) => element.disabled ), false, "and still to be saved" );
+                // Saved again: the kept correction goes through against its own revision.
+                await page.click( "#ti-development-save" );
+                await said( page, "saved" );
+                const now = new Map( ( await versionOf( "CL008" ) ).entries.map( ( entry ) => [ entry.id, entry ] ) );
+                assert.equal( now.get( first.id ).textEn, "Their wording of the first" );
+                assert.equal( now.get( second.id ).textEn, "My wording of the second" );
+            } finally {
+                await browserContext.close();
+            }
+        } );
+
+        it( "marks a missing translation and a dropped entry in words, and gives a reader no form", { timeout: 60000 }, async ( context ) => {
+            if ( skip !== null ) {
+                context.skip( skip );
+                return;
+            }
+            const version = await versionOf( "CL008" );
+            const target = version.entries[ version.entries.length - 1 ];
+            assert.equal( ( await save( "editor", { version: version.version, corrections: [ { entry: target.id, revision: target.revision, textEn: null, dropped: true } ] } ) ).status, 200 );
+            const { context: browserContext, page } = await open( "reader" );
+            try {
+                assert.equal( await page.$( "#ti-development-save" ), null, "no Save for a reader" );
+                assert.equal( await page.$( "textarea" ), null, "no form for a reader" );
+                assert.match( await page.$eval( "#ti-development-note", ( element ) => element.textContent ), /not change/ );
+                const marks = await page.$$eval( "#ti-development-entries li strong", ( elements ) => elements.map( ( element ) => element.textContent.trim() ) );
+                assert.ok( marks.includes( "Dropped" ), marks.join( "|" ) );
+                assert.ok( marks.includes( "English text missing" ), marks.join( "|" ) );
+            } finally {
+                await browserContext.close();
+            }
+        } );
+    } );
+} );

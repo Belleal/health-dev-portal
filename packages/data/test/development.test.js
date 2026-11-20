@@ -114,6 +114,7 @@ eachDatabase( "Development", ( db ) => {
         assert.deepEqual( rows.map( ( candidate ) => candidate.spec ), [ "CL011", "CL777", "e-prescription", "e-referral" ] );
         const module = row( rows, "e-prescription" );
         assert.deepEqual( [ module.version, module.kind, module.base ], [ development, "module", testing ] );
+        assert.equal( module.baseNumber, ( await db().get( "SELECT number FROM versions WHERE id = ?", [ testing ] ) ).number, "the base is named by its number as well" );
         assert.deepEqual( module.anomalies, await countsOf( development ) );
         assert.ok( module.anomalies.blocking > 0 );
         // Loaded as a workbook, before uploads were recorded by name: the upload is known, the file is not.

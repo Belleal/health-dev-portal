@@ -354,13 +354,13 @@ module.exports.lastUpload = async ( db, versionId ) => {
  *
  * @method
  * @param {import( "#definitions" ).Database} db
- * @returns {Promise<Array<{version: string, spec: string, kind: string, base: string|null, release: {id: string, status: string}|null,
+ * @returns {Promise<Array<{version: string, spec: string, kind: string, base: string|null, baseNumber: string|null, release: {id: string, status: string}|null,
  *     anomalies: {blocking: number, warning: number}, lastUpload: {actor: string, at: string, file: Object|null}|null}>>}
  * @public
  */
 module.exports.listDevelopment = async ( db ) => {
-    const rows = await db.all( `SELECT v.id, v.spec_id, s.kind, v.base_id, r.id AS release_id, r.status AS release_status FROM versions v JOIN specs s ON s.id = v.spec_id
-        LEFT JOIN releases r ON r.id = v.release_id WHERE v.stage = ?`, [ STAGE.DEVELOPMENT ] );
+    const rows = await db.all( `SELECT v.id, v.spec_id, s.kind, v.base_id, b.number AS base_number, r.id AS release_id, r.status AS release_status FROM versions v JOIN specs s ON s.id = v.spec_id
+        LEFT JOIN versions b ON b.id = v.base_id LEFT JOIN releases r ON r.id = v.release_id WHERE v.stage = ?`, [ STAGE.DEVELOPMENT ] );
     const counts = new Map();
     for ( const row of await db.all( `SELECT a.version_id, a.level, COUNT( * ) AS n FROM anomalies a JOIN versions v ON v.id = a.version_id WHERE v.stage = ?
         GROUP BY a.version_id, a.level`, [ STAGE.DEVELOPMENT ] ) ) {
@@ -377,7 +377,7 @@ module.exports.listDevelopment = async ( db ) => {
         }
     }
     // Sorted here, never by SQL: the two databases order text differently (design record §3.2).
-    return rows.sort( ( a, b ) => a.spec_id < b.spec_id ? -1 : a.spec_id > b.spec_id ? 1 : 0 ).map( ( row ) => ( { version: row.id, spec: row.spec_id, kind: row.kind, base: row.base_id,
+    return rows.sort( ( a, b ) => a.spec_id < b.spec_id ? -1 : a.spec_id > b.spec_id ? 1 : 0 ).map( ( row ) => ( { version: row.id, spec: row.spec_id, kind: row.kind, base: row.base_id, baseNumber: row.base_number,
         release: row.release_id === null ? null : { id: row.release_id, status: row.release_status },
         anomalies: { blocking: counts.get( `${ row.id }|${ ANOMALY_LEVEL.BLOCKING }` ) || 0, warning: counts.get( `${ row.id }|${ ANOMALY_LEVEL.WARNING }` ) || 0 },
         lastUpload: uploads.has( row.id ) ? uploadOf( uploads.get( row.id ) ) : null } ) );

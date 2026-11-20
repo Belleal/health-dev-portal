@@ -275,7 +275,7 @@ describe( "The studio's access", { skip: !SEEDED && "build the seed first: npm r
             const response = await view( "config", null );
             assert.equal( response.status, 200 );
             const { data } = await response.json();
-            assert.deepEqual( [ data.auth, data.studio ], [ { isAuthenticated: false }, { admin: false, editor: false } ] );
+            assert.deepEqual( [ data.auth, data.studio ], [ { isAuthenticated: false }, { admin: false, editor: false, development: false } ] );
             assert.equal( JSON.stringify( data ).includes( "example.test" ), false );
         } );
 

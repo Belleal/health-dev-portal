@@ -1,0 +1,196 @@
+<!--
+    Development (editors, readers and approvers, plan 9b): the development versions a person may see, and one version's
+    anomalies and changelog. An editor of the version's spec corrects the changelog's texts, category and dropped marks in
+    place and saves them in one request. The fragment's roles gate this HTML; /app/development, /app/development-version and
+    /app/changelog-save check the role, and the spec, again themselves. Alpine runs in CSP mode, so tiStudioDevelopment
+    shapes every line and does every comparison; the template reads plain properties and calls its methods. Every value is
+    shown by x-text, never as markup: a change's text and an anomaly's message come from uploads. A state is said in words
+    (a mark beside the entry), never by colour alone (WCAG 1.4.1).
+-->
+<div class="ti-page" x-data="tiStudioDevelopment">
+
+    <div class="ti-page-head">
+        <div class="ti-page-eyebrow" x-text-label="studio.development.eyebrow">Editing</div>
+        <h1 class="ti-page-title" x-text-label="studio.development.title">Development versions</h1>
+        <p class="ti-page-subtitle" x-text-label="studio.development.intro">The development versions you may see: their anomalies, and the changelog that goes to review with them. A spec's editor corrects the changes' texts.</p>
+    </div>
+
+    <!-- What the screen is doing, a refusal, or a result, announced as it changes. Outside every x-if, so the region is in the
+         page before its first text is written, which a screen reader needs in order to announce it. -->
+    <p id="ti-development-status" class="ti-development-status" role="status" aria-live="polite" x-text="statusText"></p>
+
+    <template x-if="busy">
+        <div class="ti-empty-state">
+            <div class="ti-empty-state-title" x-text-label="studio.home.loading">Loading…</div>
+        </div>
+    </template>
+
+    <template x-if="showsList()">
+        <div>
+            <template x-if="hasNoVersions()">
+                <div class="ti-empty-state">
+                    <div class="ti-empty-state-title" x-text-label="studio.development.none">There are no development versions you may see.</div>
+                </div>
+            </template>
+            <template x-if="hasVersions()">
+                <section class="ti-panel" aria-labelledby="ti-development-list-title">
+                    <h2 id="ti-development-list-title" x-text-label="studio.development.list-title">Development versions</h2>
+                    <table class="ti-table" id="ti-development-list">
+                        <thead>
+                            <tr>
+                                <th scope="col" x-text-label="studio.development.col-spec">Spec</th>
+                                <th scope="col" x-text-label="studio.development.col-kind">Kind</th>
+                                <th scope="col" x-text-label="studio.development.col-base">Based on</th>
+                                <th scope="col" x-text-label="studio.development.col-release">Release</th>
+                                <th scope="col" x-text-label="studio.development.col-anomalies">Anomalies</th>
+                                <th scope="col" x-text-label="studio.development.col-upload">Last upload</th>
+                                <th scope="col"><span x-text-label="studio.development.col-open">Action</span></th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <template x-for="one in versions" x-bind:key="one.spec">
+                                <tr>
+                                    <th scope="row" x-text="one.specText"></th>
+                                    <td x-text="one.kindText"></td>
+                                    <td x-text="one.baseText"></td>
+                                    <td x-text="one.releaseText"></td>
+                                    <td x-text="one.anomaliesText"></td>
+                                    <td x-text="one.uploadText"></td>
+                                    <td>
+                                        <button type="button" class="ti-btn sm" x-bind:aria-label="one.openText" @click="open( one.spec )" x-text-label="studio.development.open">Open</button>
+                                    </td>
+                                </tr>
+                            </template>
+                        </tbody>
+                    </table>
+                </section>
+            </template>
+        </div>
+    </template>
+
+    <template x-if="showsDetail()">
+        <div id="ti-development-version" x-bind:aria-busy="reading">
+            <div>
+                <button type="button" id="ti-development-back" class="ti-btn" @click="back()" x-text-label="studio.development.back">All development versions</button>
+            </div>
+
+            <section class="ti-panel" aria-labelledby="ti-development-version-title">
+                <h2 id="ti-development-version-title" tabindex="-1" x-text="detailTitle"></h2>
+                <ul>
+                    <li x-text="releaseLine"></li>
+                    <li x-text="conflictsLine"></li>
+                    <li id="ti-development-submit" x-text="submitLine"></li>
+                </ul>
+                <template x-if="hasNote()">
+                    <p id="ti-development-note" x-text="noteText"></p>
+                </template>
+
+                <h3 x-text-label="studio.development.anomalies">Anomalies</h3>
+                <template x-if="hasNoAnomalies()">
+                    <p x-text-label="studio.upload.no-anomalies">No anomalies.</p>
+                </template>
+                <template x-if="hasBlocking()">
+                    <div>
+                        <h4 x-text="blockingTitle"></h4>
+                        <ul>
+                            <template x-for="one in blocking" x-bind:key="one.id">
+                                <li>
+                                    <span x-text="one.lead"></span>
+                                    <!-- The importer writes its messages in English. -->
+                                    <span lang="en" x-text="one.message"></span>
+                                </li>
+                            </template>
+                        </ul>
+                        <template x-if="hasMoreBlocking()">
+                            <p x-text="moreBlockingText"></p>
+                        </template>
+                    </div>
+                </template>
+                <template x-if="hasWarnings()">
+                    <div>
+                        <h4 x-text="warningsTitle"></h4>
+                        <ul>
+                            <template x-for="one in warnings" x-bind:key="one.id">
+                                <li>
+                                    <span x-text="one.lead"></span>
+                                    <span lang="en" x-text="one.message"></span>
+                                </li>
+                            </template>
+                        </ul>
+                        <template x-if="hasMoreWarnings()">
+                            <p x-text="moreWarningsText"></p>
+                        </template>
+                    </div>
+                </template>
+            </section>
+
+            <section class="ti-panel" aria-labelledby="ti-development-changelog-title">
+                <h2 id="ti-development-changelog-title" x-text-label="studio.development.changelog">Changelog</h2>
+                <template x-if="hasNoEntries()">
+                    <p x-text-label="studio.development.changelog-empty">The changelog is empty.</p>
+                </template>
+                <template x-if="hasEntries()">
+                    <ol id="ti-development-entries">
+                        <template x-for="one in entries" x-bind:key="one.id">
+                            <li class="ti-development-entry">
+                                <h3 x-text="one.heading"></h3>
+                                <p>
+                                    <template x-for="mark in one.marks" x-bind:key="mark.id">
+                                        <strong class="ti-tag" x-text="mark.text"></strong>
+                                    </template>
+                                </p>
+                                <dl>
+                                    <dt x-text-label="studio.development.origin">Origin</dt>
+                                    <dd x-text="one.originText"></dd>
+                                    <dt x-text-label="studio.development.before">Before</dt>
+                                    <dd><code x-text="one.before"></code></dd>
+                                    <dt x-text-label="studio.development.after">After</dt>
+                                    <dd><code x-text="one.after"></code></dd>
+                                </dl>
+                                <template x-if="isEditable()">
+                                    <div>
+                                        <div>
+                                            <label x-bind:for="one.categoryId" x-text-label="studio.development.category">Category</label>
+                                            <select x-bind:id="one.categoryId" x-bind:name="one.categoryId" @change="setCategory( one.id, $event.target.value )">
+                                                <template x-for="option in one.options" x-bind:key="option.id">
+                                                    <option x-bind:value="option.id" x-bind:selected="option.selected" x-text="option.text"></option>
+                                                </template>
+                                            </select>
+                                        </div>
+                                        <div>
+                                            <label x-bind:for="one.bgId" x-text-label="studio.development.text-bg">Text in Bulgarian</label>
+                                            <textarea x-bind:id="one.bgId" x-bind:name="one.bgId" lang="bg" rows="3" x-bind:value="one.draftBg" @input="setText( one.id, 'textBg', $event.target.value )"></textarea>
+                                        </div>
+                                        <div>
+                                            <label x-bind:for="one.enId" x-text-label="studio.development.text-en">Text in English</label>
+                                            <textarea x-bind:id="one.enId" x-bind:name="one.enId" lang="en" rows="3" x-bind:value="one.draftEn" @input="setText( one.id, 'textEn', $event.target.value )"></textarea>
+                                        </div>
+                                        <div>
+                                            <input type="checkbox" x-bind:id="one.droppedId" x-bind:name="one.droppedId" x-bind:checked="one.draftDropped" @change="setDropped( one.id, $event.target.checked )"/>
+                                            <label x-bind:for="one.droppedId" x-text-label="studio.development.dropped">Dropped: not shown in the published changes</label>
+                                        </div>
+                                    </div>
+                                </template>
+                                <template x-if="isReadOnly()">
+                                    <dl>
+                                        <dt x-text-label="studio.development.text-bg">Text in Bulgarian</dt>
+                                        <dd lang="bg" x-text="one.draftBg"></dd>
+                                        <dt x-text-label="studio.development.text-en">Text in English</dt>
+                                        <dd lang="en" x-text="one.draftEn"></dd>
+                                    </dl>
+                                </template>
+                            </li>
+                        </template>
+                    </ol>
+                </template>
+                <template x-if="isEditable()">
+                    <div>
+                        <button type="button" id="ti-development-save" class="ti-btn primary" x-bind:disabled="cannotSave()" @click="save()" x-text-label="studio.development.save">Save corrections</button>
+                        <button type="button" id="ti-development-discard" class="ti-btn" x-bind:disabled="cannotSave()" @click="discard()" x-text-label="studio.development.discard">Discard corrections</button>
+                    </div>
+                </template>
+            </section>
+        </div>
+    </template>
+
+</div>

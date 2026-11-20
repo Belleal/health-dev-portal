@@ -105,6 +105,23 @@ const refusalsOf = async ( db, entering, round, held ) => {
 };
 
 /**
+ * Why a version cannot be submitted now as a release of its own, by the very check `submitRelease` makes: the rules it
+ * would be refused under, each as `{ version, rule, message }`, none when it can be submitted. The studio asks it to show
+ * whether Submit is open, so that the rules are kept in one place and a new one reaches the screen with the submission.
+ *
+ * @method
+ * @param {import( "#definitions" ).Database} db
+ * @param {string} versionId
+ * @returns {Promise<Array<{version: string|null, rule: string, message: string}>>}
+ * @throws {RangeError} For a version that is none.
+ * @public
+ */
+module.exports.submissionRefusals = async ( db, versionId ) => {
+    const row = await rowOf( db, versionId );
+    return refusalsOf( db, [ row ], [ row ], [] );
+};
+
+/**
  * The statement that locks a release's row until the batch ends: every change of a release's status takes it first, then
  * checks the status it read. On PostgreSQL a status checked before any lock let an approval and a return made at once
  * both commit, the return writing over the approval (final review of plan 6b, I1).

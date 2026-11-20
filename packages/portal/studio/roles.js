@@ -230,3 +230,29 @@ module.exports.canSeeRelease = ( session, release ) => {
  * @public
  */
 module.exports.canSeeSpec = ( session, spec ) => readsAll( session ) || ( module.exports.isEditor( rolesOf( session ) ) && editsSpec( session, spec ) );
+
+/**
+ * Whether the roles read development versions: an editor, a reader or an approver. A studio admin with no other role does
+ * not, whatever else the admin may do.
+ *
+ * @method
+ * @param {string[]} roles The session's roles.
+ * @returns {boolean}
+ * @public
+ */
+module.exports.readsDevelopment = ( roles ) => [ SESSION_ROLE.editor, SESSION_ROLE.reader, SESSION_ROLE.approver ].some( ( role ) => roles.includes( role ) );
+
+/**
+ * Refuses a session that reads no development version, with a 403.
+ *
+ * @method
+ * @param {Object} session
+ * @returns {void}
+ * @throws {TiException} `E_SEC_UNAUTHORIZED_ACCESS` (403) unless the session is an editor's, a reader's or an approver's.
+ * @public
+ */
+module.exports.requireDevelopmentReader = ( session ) => {
+    if ( !module.exports.readsDevelopment( rolesOf( session ) ) ) {
+        throw forbidden();
+    }
+};

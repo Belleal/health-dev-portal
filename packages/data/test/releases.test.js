@@ -27,7 +27,7 @@ const { ensureSpec, loadAnomalies, loadItems, storeVersion } = require( "#versio
 const { memoryStore } = require( "#files" );
 const { addChangelogEntry } = require( "#changelog" );
 const { applyEdits, recheckVersion } = require( "#editing" );
-const { listReleases, loadRelease, releaseOverview, submitRelease, submitRound } = require( "#releases" );
+const { listReleases, loadRelease, releaseOverview, submissionRefusals, submitRelease, submitRound } = require( "#releases" );
 const { eachDatabase, interleaved } = require( "./support/databases" );
 const { ACTOR, APPROVER, BY_EDITOR, NOW, cleanModule, putUnderReview } = require( "./support/lifecycle" );
 const { codeListVersion, moduleVersion } = require( "./support/models" );
@@ -82,6 +82,15 @@ eachDatabase( "Releases", ( db ) => {
         const second = await storeVersion( db(), { spec: "e-referral", kind: "module", number: "1.0.0", stage: "production", content: cleanModule( "e-referral", "1.0.0" ) } );
         await assert.rejects( submitRelease( db(), { versions: [ versions.other, second ], summary: SUMMARY, actor: ACTOR, now: NOW } ),
             ( error ) => assert.deepEqual( reasons( error ), [ [ second, "stage" ], [ second, "spec" ] ] ) === undefined );
+    } );
+
+    it( "says why a version cannot be submitted, by the rules a submission applies, and nothing for one that can", async () => {
+        const rulesOf = async ( version ) => ( await submissionRefusals( db(), version ) ).map( ( reason ) => reason.rule );
+        assert.deepEqual( await rulesOf( versions.defective ), [ "blocking" ] );
+        assert.deepEqual( await rulesOf( versions.conflicted ), [ "conflict" ] );
+        assert.deepEqual( await rulesOf( versions.module ), [ "released" ] );
+        assert.deepEqual( await rulesOf( versions.other ), [] );
+        await assert.rejects( submissionRefusals( db(), "no-such-version" ), RangeError );
     } );
 
     // Two submissions at once both find the version free; under its lock only one may take it.

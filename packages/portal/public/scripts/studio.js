@@ -115,6 +115,10 @@
 
             isEditor() {
                 return Boolean( studio().editor );
+            },
+
+            readsDevelopment() {
+                return Boolean( studio().development );
             }
         };
     };
@@ -530,6 +534,16 @@
         };
     };
 
+    // An anomaly as one line of a list, on the Upload screen and on the Development screen: its level, where in the file it was found,
+    // and the importer's message. The level is written, so that the split between blocking and warning is never told by colour alone.
+    const anomalyLine = ( anomaly, index ) => {
+        const label = ( key, fallback ) => Alpine.store( "tiApplication" ).getLabel( key, fallback );
+        const level = anomaly.level === "blocking" ? label( "studio.upload.level.blocking", "Blocking" ) : label( "studio.upload.level.warning", "Warning" );
+        const place = [ [ "studio.upload.sheet", anomaly.sheet ], [ "studio.upload.row", anomaly.row ], [ "studio.upload.column", anomaly.column ] ]
+            .filter( ( [ , value ] ) => value !== null && value !== undefined && value !== "" ).map( ( [ key, value ] ) => `${ label( key, "" ) } ${ String( value ) }` );
+        return { id: index, lead: `${ level }${ place.length > 0 ? ` (${ place.join( ", " ) })` : "" }:`, message: String( anomaly.message || anomaly.type || "" ) };
+    };
+
     // How many anomalies of one level the Upload screen lists: thousands would hold the page while Alpine draws them, and
     // the first ones already say what to mend. The count says how many more there are.
     const ANOMALIES_SHOWN = 200;
@@ -572,12 +586,7 @@
         const stateText = ( state ) => label( `studio.upload.state.${ state }`, String( state ) );
         // A spec as the list shows it: its name and its ID, or its ID alone where it has no name of its own.
         const specText = ( one ) => one.name && one.name !== one.id ? `${ one.name } (${ one.id })` : one.id;
-        const lineOf = ( anomaly, index ) => {
-            const level = anomaly.level === "blocking" ? label( "studio.upload.level.blocking", "Blocking" ) : label( "studio.upload.level.warning", "Warning" );
-            const place = [ [ "studio.upload.sheet", anomaly.sheet ], [ "studio.upload.row", anomaly.row ], [ "studio.upload.column", anomaly.column ] ]
-                .filter( ( [ , value ] ) => value !== null && value !== undefined && value !== "" ).map( ( [ key, value ] ) => `${ label( key, "" ) } ${ String( value ) }` );
-            return { id: index, lead: `${ level }${ place.length > 0 ? ` (${ place.join( ", " ) })` : "" }:`, message: String( anomaly.message || anomaly.type || "" ) };
-        };
+        const lineOf = anomalyLine;
         return {
             busy: true,
             loaded: false,
@@ -827,7 +836,352 @@
         };
     };
 
+    /**
+     * Development: the development versions the person may see, and one version's anomalies and changelog. An editor of the
+     * version's spec corrects the changelog's entries in place, and saves every correction in one request. A save refused as
+     * stale gives the entry as it is now: the screen shows it in place of the one edited, says why, and keeps every other
+     * unsaved correction, so that nothing the person typed is lost to somebody else's save or an upload.
+     *
+     * @returns {Object}
+     */
+    const configureDevelopment = () => {
+        const label = ( key, fallback ) => Alpine.store( "tiApplication" ).getLabel( key, fallback );
+        const kindText = ( kind ) => label( `studio.upload.kind.${ kind }`, String( kind ) );
+        const specText = ( one ) => one.name && one.name !== one.spec ? `${ one.name } (${ one.spec })` : String( one.spec );
+        const releaseText = ( release ) => ( release === null || release === undefined )
+            ? label( "studio.development.status.none", "Not in a release" )
+            : label( `studio.development.status.${ release.status }`, String( release.status ) );
+        const nullable = ( text ) => ( text === null || text === undefined ) ? "" : String( text );
+        // A text cleared is a text the entry no longer has, which the data layer keeps as none and the screen marks as missing.
+        const wire = ( text ) => text === "" ? null : text;
+        const isBlank = ( text ) => text.trim() === "";
+        const uploadText = ( upload ) => upload === null || upload === undefined ? label( "studio.development.no-upload", "Nothing uploaded" )
+            : `${ String( upload.by ) }, ${ String( upload.atText ) }, ${ upload.file === null || upload.file === undefined ? label( "studio.development.no-file", "no file recorded" ) : String( upload.file ) }`;
+        const anomaliesText = ( counts ) => `${ label( "studio.upload.blocking", "Blocking" ) } ${ Number( counts.blocking ) } · ${ label( "studio.upload.warnings", "Warnings" ) } ${ Number( counts.warning ) }`;
+        const targetText = ( target ) => ( target === null || target === undefined ) ? "" : `${ String( target.kind ) } ${ String( target.identity || "" ) }`.trim();
+        // What an entry shows beside its text, written whole so that the template reads one list: the marks make a state visible
+        // in words, as a colour alone would not.
+        const refreshRow = ( row, categories ) => {
+            row.options = categories.map( ( id ) => ( { id: id, text: label( `studio.development.categories.${ id }`, id ), selected: id === row.draftCategory } ) );
+            row.edited = row.draftCategory !== row.category || row.draftBg !== row.textBg || row.draftEn !== row.textEn || row.draftDropped !== row.dropped;
+            row.marks = [
+                [ "dropped", row.draftDropped, "studio.development.mark-dropped", "Dropped" ],
+                [ "flagged", row.flagged, "studio.development.mark-flagged", "To check" ],
+                [ "missing-bg", isBlank( row.draftBg ), "studio.development.mark-missing-bg", "Bulgarian text missing" ],
+                [ "missing-en", isBlank( row.draftEn ), "studio.development.mark-missing-en", "English text missing" ],
+                [ "edited", row.edited, "studio.development.mark-edited", "Corrected, not saved yet" ]
+            ].filter( ( [ , present ] ) => present ).map( ( [ id, , key, fallback ] ) => ( { id: id, text: label( key, fallback ) } ) );
+            return row;
+        };
+        const rowOf = ( entry, categories ) => refreshRow( {
+            id: String( entry.id ),
+            revision: entry.revision,
+            category: String( entry.category ),
+            textBg: nullable( entry.textBg ),
+            textEn: nullable( entry.textEn ),
+            dropped: entry.dropped === true,
+            flagged: entry.flagged === true,
+            heading: `${ label( "studio.development.entry", "Change" ) }: ${ targetText( entry.target ) || String( entry.id ) }`,
+            originText: label( `studio.development.origins.${ entry.origin }`, String( entry.origin ) ),
+            targetText: targetText( entry.target ),
+            before: nullable( entry.before ),
+            after: nullable( entry.after ),
+            bgId: `ti-development-bg-${ entry.id }`,
+            enId: `ti-development-en-${ entry.id }`,
+            categoryId: `ti-development-category-${ entry.id }`,
+            droppedId: `ti-development-dropped-${ entry.id }`,
+            draftCategory: String( entry.category ),
+            draftBg: nullable( entry.textBg ),
+            draftEn: nullable( entry.textEn ),
+            draftDropped: entry.dropped === true,
+            options: [],
+            marks: [],
+            edited: false
+        }, categories );
+        return {
+            busy: true,
+            loaded: false,
+            versions: [],
+            // The spec whose version is open, or "" for the list.
+            selected: "",
+            reading: false,
+            statusText: "",
+            // A save is in flight: a second press would send the same corrections twice, the second against revisions the first has moved.
+            saving: false,
+            detailTitle: "",
+            releaseLine: "",
+            submitLine: "",
+            conflictsLine: "",
+            noteText: "",
+            version: "",
+            editable: false,
+            categories: [],
+            entries: [],
+            blocking: [],
+            warnings: [],
+            blockingTitle: "",
+            warningsTitle: "",
+            moreBlockingText: "",
+            moreWarningsText: "",
+
+            init() {
+                whenInitialized( this, () => this.load() );
+            },
+
+            // The list, read again without hiding what is open.
+            load() {
+                return Alpine.store( "tiApplication" ).sendRequest( "/app/development" ).then( ( result ) => {
+                    const data = ( result && result.data && typeof result.data === "object" ) ? result.data : {};
+                    this.versions = ( Array.isArray( data.versions ) ? data.versions : [] ).map( ( one ) => ( {
+                        spec: String( one.spec ),
+                        specText: specText( one ),
+                        kindText: kindText( one.kind ),
+                        baseText: ( one.base === null || one.base === undefined ) ? label( "studio.development.no-base", "none" ) : String( one.base ),
+                        releaseText: releaseText( one.release ),
+                        anomaliesText: anomaliesText( one.anomalies || { blocking: 0, warning: 0 } ),
+                        uploadText: uploadText( one.lastUpload ),
+                        openText: `${ label( "studio.development.open", "Open" ) } ${ String( one.spec ) }`
+                    } ) );
+                    this.loaded = true;
+                    this.busy = false;
+                } ).catch( ( error ) => {
+                    this.busy = false;
+                    reportFailure( error );
+                } );
+            },
+
+            showsList() {
+                return this.loaded && this.selected === "";
+            },
+
+            showsDetail() {
+                return this.loaded && this.selected !== "";
+            },
+
+            hasVersions() {
+                return this.versions.length > 0;
+            },
+
+            hasNoVersions() {
+                return this.versions.length === 0;
+            },
+
+            isEditable() {
+                return this.editable;
+            },
+
+            isReadOnly() {
+                return !this.editable;
+            },
+
+            hasNote() {
+                return this.noteText !== "";
+            },
+
+            hasEntries() {
+                return this.entries.length > 0;
+            },
+
+            hasNoEntries() {
+                return this.entries.length === 0;
+            },
+
+            hasBlocking() {
+                return this.blocking.length > 0;
+            },
+
+            hasWarnings() {
+                return this.warnings.length > 0;
+            },
+
+            hasMoreBlocking() {
+                return this.moreBlockingText !== "";
+            },
+
+            hasMoreWarnings() {
+                return this.moreWarningsText !== "";
+            },
+
+            hasNoAnomalies() {
+                return this.blocking.length === 0 && this.warnings.length === 0;
+            },
+
+            isDirty() {
+                return this.entries.some( ( row ) => row.edited );
+            },
+
+            cannotSave() {
+                return this.saving || !this.isDirty();
+            },
+
+            isSaving() {
+                return this.saving;
+            },
+
+            // Opens a spec's version, and reads it: its anomalies, its entries, and whether it can be submitted.
+            open( spec ) {
+                this.selected = String( spec );
+                this.statusText = "";
+                return this.read();
+            },
+
+            // Back to the list. Corrections not saved are not dropped without being asked: the person saves or discards them first.
+            back() {
+                if ( this.isDirty() ) {
+                    this.statusText = label( "studio.development.save-first", "Save or discard your corrections first." );
+                    return undefined;
+                }
+                this.selected = "";
+                this.statusText = "";
+                this.entries = [];
+                return this.load();
+            },
+
+            read() {
+                this.reading = true;
+                return Alpine.store( "tiApplication" ).sendRequest( `/app/development-version?spec=${ encodeURIComponent( this.selected ) }` ).then( ( result ) => {
+                    this.lay( ( result && result.data && typeof result.data === "object" ) ? result.data : {} );
+                    this.reading = false;
+                } ).catch( ( error ) => {
+                    this.reading = false;
+                    this.selected = "";
+                    reportFailure( error );
+                } );
+            },
+
+            // Lays out one version: the facts above its changelog, the anomalies blocking first, and a row for each entry.
+            lay( data ) {
+                const list = ( value ) => Array.isArray( value ) ? value : [];
+                const anomalies = list( data.anomalies );
+                const blocking = anomalies.filter( ( one ) => one.level === "blocking" );
+                const warnings = anomalies.filter( ( one ) => one.level !== "blocking" );
+                const more = ( count ) => count > ANOMALIES_SHOWN ? `${ label( "studio.upload.more", "More not shown:" ) } ${ count - ANOMALIES_SHOWN }` : "";
+                const blockers = list( data.blockers ).map( ( rule ) => label( `studio.development.blocker.${ rule }`, String( rule ) ) );
+                const release = ( data.release && typeof data.release === "object" ) ? data.release : null;
+                this.version = String( data.version || "" );
+                this.categories = list( data.categories ).map( String );
+                this.editable = data.editable === true;
+                this.detailTitle = `${ label( "studio.development.version-title", "Development version of" ) } ${ specText( { spec: data.spec, name: data.name } ) } · ${ kindText( data.kind ) }`;
+                this.releaseLine = `${ label( "studio.development.col-release", "Release" ) }: ${ releaseText( release ) }`;
+                this.submitLine = data.canSubmit === true ? label( "studio.development.submit-yes", "It can be submitted for review." )
+                    : `${ label( "studio.development.submit-no", "It cannot be submitted for review:" ) } ${ blockers.join( ", " ) }.`;
+                this.conflictsLine = `${ label( "studio.development.conflicts", "Open conflicts with approved changes" ) }: ${ Number( data.conflicts || 0 ) }`;
+                this.noteText = this.editable ? "" : ( release !== null && release.status === "review"
+                    ? label( "studio.development.under-review", "The version is with the approver: its changelog is not changed until it is returned." )
+                    : label( "studio.development.read-only", "You can read this changelog, not change it." ) );
+                this.blocking = blocking.slice( 0, ANOMALIES_SHOWN ).map( anomalyLine );
+                this.warnings = warnings.slice( 0, ANOMALIES_SHOWN ).map( anomalyLine );
+                this.blockingTitle = `${ label( "studio.upload.blocking", "Blocking" ) } (${ blocking.length })`;
+                this.warningsTitle = `${ label( "studio.upload.warnings", "Warnings" ) } (${ warnings.length })`;
+                this.moreBlockingText = more( blocking.length );
+                this.moreWarningsText = more( warnings.length );
+                this.entries = list( data.entries ).map( ( entry ) => rowOf( entry, this.categories ) );
+            },
+
+            rowOf( id ) {
+                return this.entries.find( ( row ) => row.id === id ) || null;
+            },
+
+            setCategory( id, value ) {
+                const row = this.rowOf( id );
+                if ( row !== null ) {
+                    row.draftCategory = String( value );
+                    refreshRow( row, this.categories );
+                }
+            },
+
+            setText( id, field, value ) {
+                const row = this.rowOf( id );
+                if ( row !== null ) {
+                    row[ field === "textBg" ? "draftBg" : "draftEn" ] = String( value );
+                    refreshRow( row, this.categories );
+                }
+            },
+
+            setDropped( id, checked ) {
+                const row = this.rowOf( id );
+                if ( row !== null ) {
+                    row.draftDropped = Boolean( checked );
+                    refreshRow( row, this.categories );
+                }
+            },
+
+            discard() {
+                for ( const row of this.entries ) {
+                    Object.assign( row, { draftCategory: row.category, draftBg: row.textBg, draftEn: row.textEn, draftDropped: row.dropped } );
+                    refreshRow( row, this.categories );
+                }
+                this.statusText = label( "studio.development.discarded", "The corrections are discarded." );
+            },
+
+            // The corrections, each of an entry that has changed and naming the revision it was read at, with only the fields that changed.
+            corrections() {
+                return this.entries.filter( ( row ) => row.edited ).map( ( row ) => {
+                    const correction = { entry: row.id, revision: row.revision };
+                    if ( row.draftCategory !== row.category ) {
+                        correction.category = row.draftCategory;
+                    }
+                    if ( row.draftBg !== row.textBg ) {
+                        correction.textBg = wire( row.draftBg );
+                    }
+                    if ( row.draftEn !== row.textEn ) {
+                        correction.textEn = wire( row.draftEn );
+                    }
+                    if ( row.draftDropped !== row.dropped ) {
+                        correction.dropped = row.draftDropped;
+                    }
+                    return correction;
+                } );
+            },
+
+            save() {
+                if ( this.cannotSave() ) {
+                    if ( !this.saving ) {
+                        this.statusText = label( "studio.development.nothing-to-save", "There are no corrections to save." );
+                    }
+                    return;
+                }
+                this.saving = true;
+                this.statusText = label( "studio.development.saving", "Saving…" );
+                // The guard holds until the version is read again, as the Settings screen's does: released on the answer, it let a second
+                // save go out against revisions the first had moved.
+                Alpine.store( "tiApplication" ).sendRequest( "/app/changelog-save", "POST", { version: this.version, corrections: this.corrections() } )
+                    .then( () => this.read().then( () => {
+                        this.statusText = label( "studio.development.saved", "The corrections are saved." );
+                    } ) )
+                    .catch( ( error ) => this.refused( error ) )
+                    .finally( () => {
+                        this.saving = false;
+                    } );
+            },
+
+            // A save refused. A stale one carries the entry as it is now, or that it is gone: it replaces the entry that was edited, and the
+            // other corrections stay as they were typed. Any other refusal is the framework's notification, and its reason in the status line.
+            refused( error ) {
+                const data = error && error.exception && error.exception.data;
+                if ( data && data.details === "studio.refused.stale" && data.entry !== undefined && data.entry !== null ) {
+                    const id = typeof data.entry === "object" ? String( data.entry.id ) : String( data.entry );
+                    const at = this.entries.findIndex( ( row ) => row.id === id );
+                    if ( typeof data.entry === "object" && at >= 0 ) {
+                        this.entries[ at ] = rowOf( data.entry, this.categories );
+                        this.statusText = label( "studio.development.stale-changed", "This change was altered after you opened it." );
+                        return;
+                    }
+                    if ( at >= 0 ) {
+                        this.entries.splice( at, 1 );
+                        this.statusText = label( "studio.development.stale-gone", "This change is gone." );
+                        return;
+                    }
+                }
+                const formatted = Alpine.store( "tiApplication" ).formatException( error );
+                this.statusText = String( formatted.details || formatted.message || "" );
+                reportFailure( error );
+            }
+        };
+    };
+
     document.addEventListener( "alpine:init", () => {
+        Alpine.data( "tiStudioDevelopment", configureDevelopment );
         Alpine.data( "tiStudioUpload", configureUpload );
         Alpine.data( "tiStudioSettings", configureSettings );
         Alpine.data( "tiStudioEnvironment", configureEnvironment );
