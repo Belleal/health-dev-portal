@@ -15,7 +15,7 @@
  * SPDX-License-Identifier: EUPL-1.2
  */
 
-const { STAGE } = require( "@health-dev-portal/spec-model/kinds" );
+const { ANOMALY_LEVEL, STAGE } = require( "@health-dev-portal/spec-model/kinds" );
 const { ConstraintError } = require( "#database" );
 const { authorOf, recheckVersion } = require( "#editing" );
 const { readContent } = require( "#targets" );
@@ -114,4 +114,63 @@ module.exports.loadIntoDevelopment = async ( db, store, spec, version, options )
     }
     await storeContent( db, id, { ...content, version: null }, [], author );
     return { anomalies: await recheckVersion( db, store, id ) };
+};
+
+// Rows of the edit log that are an upload: a workbook as the first route recorded it, or a file by name (plan 9b). An edit
+// is a JSON array and a correction `{ "changelog": ... }`, so neither matches. LIKE, not JSON functions: the two databases
+// share no JSON syntax (design record §3.2), and the stored text is always what JSON.stringify wrote.
+const UPLOAD = "( edits = '\"workbook\"' OR edits LIKE '{\"upload\":%' )";
+
+const uploadOf = ( row ) => {
+    const edits = JSON.parse( row.edits );
+    return { actor: row.actor, at: row.at, file: edits === "workbook" ? null : edits.upload };
+};
+
+/**
+ * Who last uploaded a workbook into a version, and when. A row written before uploads were named by file gives `file:
+ * null`.
+ *
+ * @method
+ * @param {import( "#definitions" ).Database} db
+ * @param {string} versionId
+ * @returns {Promise<{actor: string, at: string, file: {name: string, size: number, sha256: string}|null}|null>} `null` when
+ *     nothing was uploaded into it.
+ * @public
+ */
+module.exports.lastUpload = async ( db, versionId ) => {
+    const row = await db.get( `SELECT actor, at, edits FROM edit_log WHERE version_id = ? AND ${ UPLOAD } ORDER BY edit_no DESC LIMIT 1`, [ versionId ] );
+    return row ? uploadOf( row ) : null;
+};
+
+/**
+ * Every development version, by spec, with what the studio's development screen shows of it: its kind and base, the
+ * release it is in, its anomalies counted by level, and its last upload. One read per table, however many versions there
+ * are.
+ *
+ * @method
+ * @param {import( "#definitions" ).Database} db
+ * @returns {Promise<Array<{version: string, spec: string, kind: string, base: string|null, release: {id: string, status: string}|null,
+ *     anomalies: {blocking: number, warning: number}, lastUpload: {actor: string, at: string, file: Object|null}|null}>>}
+ * @public
+ */
+module.exports.listDevelopment = async ( db ) => {
+    const rows = await db.all( `SELECT v.id, v.spec_id, s.kind, v.base_id, r.id AS release_id, r.status AS release_status FROM versions v JOIN specs s ON s.id = v.spec_id
+        LEFT JOIN releases r ON r.id = v.release_id WHERE v.stage = ?`, [ STAGE.DEVELOPMENT ] );
+    const counts = new Map();
+    for ( const row of await db.all( `SELECT a.version_id, a.level, COUNT( * ) AS n FROM anomalies a JOIN versions v ON v.id = a.version_id WHERE v.stage = ?
+        GROUP BY a.version_id, a.level`, [ STAGE.DEVELOPMENT ] ) ) {
+        counts.set( `${ row.version_id }|${ row.level }`, Number( row.n ) );
+    }
+    const uploads = new Map();
+    for ( const row of await db.all( `SELECT e.version_id, e.edit_no, e.actor, e.at, e.edits FROM edit_log e JOIN versions v ON v.id = e.version_id WHERE v.stage = ? AND ${ UPLOAD }`, [ STAGE.DEVELOPMENT ] ) ) {
+        const kept = uploads.get( row.version_id );
+        if ( !kept || kept.edit_no < row.edit_no ) {
+            uploads.set( row.version_id, row );
+        }
+    }
+    // Sorted here, never by SQL: the two databases order text differently (design record §3.2).
+    return rows.sort( ( a, b ) => a.spec_id < b.spec_id ? -1 : a.spec_id > b.spec_id ? 1 : 0 ).map( ( row ) => ( { version: row.id, spec: row.spec_id, kind: row.kind, base: row.base_id,
+        release: row.release_id === null ? null : { id: row.release_id, status: row.release_status },
+        anomalies: { blocking: counts.get( `${ row.id }|${ ANOMALY_LEVEL.BLOCKING }` ) || 0, warning: counts.get( `${ row.id }|${ ANOMALY_LEVEL.WARNING }` ) || 0 },
+        lastUpload: uploads.has( row.id ) ? uploadOf( uploads.get( row.id ) ) : null } ) );
 };

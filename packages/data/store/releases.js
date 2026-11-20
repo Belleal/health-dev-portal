@@ -314,6 +314,24 @@ module.exports.listReleases = async ( db, filter = {} ) => {
     return releases.sort( ( a, b ) => at( a ) < at( b ) ? -1 : at( a ) > at( b ) ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0 );
 };
 
+// A release's rounds, each with the changelog it was submitted with and its comments: one read per table, grouped here, so the
+// number of rounds costs nothing more.
+const roundsOf = async ( db, releaseId ) => {
+    const rounds = await db.all( "SELECT id, round_no, submitted_by, submitted_at, decision, decided_by, decided_at FROM rounds WHERE release_id = ? ORDER BY round_no", [ releaseId ] );
+    const snapshots = await db.all( "SELECT round_id, version_id, content_hash, changelog FROM round_versions WHERE round_id IN ( SELECT id FROM rounds WHERE release_id = ? )", [ releaseId ] );
+    const comments = await db.all( `SELECT id, round_id, comment_no, version_id, target, text, author, created_at FROM comments
+        WHERE round_id IN ( SELECT id FROM rounds WHERE release_id = ? ) ORDER BY comment_no`, [ releaseId ] );
+    return rounds.map( ( round ) => ( { id: round.id, number: round.round_no, submittedBy: round.submitted_by, submittedAt: round.submitted_at, decision: round.decision,
+        decidedBy: round.decided_by, decidedAt: round.decided_at,
+        versions: snapshots.filter( ( snapshot ) => snapshot.round_id === round.id )
+            .map( ( snapshot ) => ( { version: snapshot.version_id, contentHash: snapshot.content_hash, changelog: JSON.parse( snapshot.changelog ) } ) ),
+        comments: comments.filter( ( comment ) => comment.round_id === round.id ).map( ( comment ) => ( { id: comment.id, number: comment.comment_no, version: comment.version_id,
+            target: comment.target, text: comment.text, author: comment.author, at: comment.created_at } ) ) } ) );
+};
+
+const eventsOf = async ( db, releaseId ) => ( await db.all( "SELECT event_no, event, actor, at, version_id, details FROM release_events WHERE release_id = ? ORDER BY event_no", [ releaseId ] ) )
+    .map( ( event ) => ( { number: event.event_no, event: event.event, actor: event.actor, at: event.at, version: event.version_id, details: JSON.parse( event.details ) } ) );
+
 /**
  * A release as staff see it (design record §7.3–§7.4): its versions, each with its anomalies so the warnings reach the
  * approver, and — in implementation — its pending differences, which a round there is reviewed by (§7.5); its rounds,
@@ -338,22 +356,42 @@ module.exports.loadRelease = async ( db, releaseId ) => {
             anomalies: await loadAnomalies( db, id ),
             pending: version.stage === STAGE.IMPLEMENTATION && approved && version.content ? compareContents( version.kind, approved, version.content ) : null } );
     }
-    const rounds = [];
-    for ( const round of await db.all( "SELECT id, round_no, submitted_by, submitted_at, decision, decided_by, decided_at FROM rounds WHERE release_id = ? ORDER BY round_no",
-        [ releaseId ] ) ) {
-        const snapshots = await db.all( "SELECT version_id, content_hash, changelog FROM round_versions WHERE round_id = ?", [ round.id ] );
-        const comments = await db.all( "SELECT id, comment_no, version_id, target, text, author, created_at FROM comments WHERE round_id = ? ORDER BY comment_no", [ round.id ] );
-        rounds.push( { id: round.id, number: round.round_no, submittedBy: round.submitted_by, submittedAt: round.submitted_at, decision: round.decision,
-            decidedBy: round.decided_by, decidedAt: round.decided_at,
-            versions: snapshots.map( ( snapshot ) => ( { version: snapshot.version_id, contentHash: snapshot.content_hash, changelog: JSON.parse( snapshot.changelog ) } ) ),
-            comments: comments.map( ( comment ) => ( { id: comment.id, number: comment.comment_no, version: comment.version_id, target: comment.target, text: comment.text,
-                author: comment.author, at: comment.created_at } ) ) } );
-    }
-    const events = await db.all( "SELECT event_no, event, actor, at, version_id, details FROM release_events WHERE release_id = ? ORDER BY event_no", [ releaseId ] );
+    const rounds = await roundsOf( db, releaseId );
     return { id: row.id, status: row.status, summary: { bg: row.summary_bg, en: row.summary_en }, noticeDays: row.notice_days, plannedOn: row.planned_on,
-        createdAt: row.created_at, versions: versions, rounds: rounds,
-        events: events.map( ( event ) => ( { number: event.event_no, event: event.event, actor: event.actor, at: event.at, version: event.version_id,
-            details: JSON.parse( event.details ) } ) ) };
+        createdAt: row.created_at, versions: versions, rounds: rounds, events: await eventsOf( db, releaseId ) };
+};
+
+/**
+ * A release as the studio's release screens show it: `loadRelease` without any version's content, which for a code list of
+ * 39,005 items is heavy to decode and which these screens never show. Each version carries its anomalies counted by level and
+ * its open conflicts counted; the rounds, with their comments and changelog snapshots, and the events are as `loadRelease`
+ * gives them. One read per table, however many versions the release holds.
+ *
+ * @method
+ * @param {import( "#definitions" ).Database} db
+ * @param {string} releaseId
+ * @returns {Promise<import( "#definitions" ).ReleaseOverview|null>} `null` when there is no such release.
+ * @public
+ */
+module.exports.releaseOverview = async ( db, releaseId ) => {
+    const row = await db.get( "SELECT id, status, summary_bg, summary_en, notice_days, planned_on, created_at FROM releases WHERE id = ?", [ releaseId ] );
+    if ( !row ) {
+        return null;
+    }
+    const members = await db.all( "SELECT v.id, v.spec_id, s.kind, v.number, v.stage FROM versions v JOIN specs s ON s.id = v.spec_id WHERE v.release_id = ?", [ releaseId ] );
+    const anomalies = new Map();
+    for ( const count of await db.all( `SELECT a.version_id, a.level, COUNT( * ) AS n FROM anomalies a JOIN versions v ON v.id = a.version_id WHERE v.release_id = ?
+        GROUP BY a.version_id, a.level`, [ releaseId ] ) ) {
+        anomalies.set( `${ count.version_id }|${ count.level }`, Number( count.n ) );
+    }
+    const conflicts = new Map( ( await db.all( `SELECT c.version_id, COUNT( * ) AS n FROM conflicts c JOIN versions v ON v.id = c.version_id WHERE v.release_id = ?
+        GROUP BY c.version_id`, [ releaseId ] ) ).map( ( count ) => [ count.version_id, Number( count.n ) ] ) );
+    return { id: row.id, status: row.status, summary: { bg: row.summary_bg, en: row.summary_en }, noticeDays: row.notice_days, plannedOn: row.planned_on,
+        createdAt: row.created_at,
+        versions: members.map( ( version ) => ( { id: version.id, spec: version.spec_id, kind: version.kind, number: version.number, stage: version.stage,
+            anomalies: { blocking: anomalies.get( `${ version.id }|${ ANOMALY_LEVEL.BLOCKING }` ) || 0, warning: anomalies.get( `${ version.id }|${ ANOMALY_LEVEL.WARNING }` ) || 0 },
+            conflicts: conflicts.get( version.id ) || 0 } ) ),
+        rounds: await roundsOf( db, releaseId ), events: await eventsOf( db, releaseId ) };
 };
 
 // What a development version starts from once the version it started from is gone: the most advanced left (§7.5).

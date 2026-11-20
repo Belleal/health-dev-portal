@@ -145,6 +145,21 @@
  */
 
 /**
+ * @typedef {Object} ReleaseOverview A release without its versions' content, for the studio's release screens: what
+ *     `loadRelease` gives, but for each version's content, anomalies and pending differences.
+ * @property {string} id
+ * @property {string} status
+ * @property {{bg: string|null, en: string|null}} summary
+ * @property {number|null} noticeDays
+ * @property {string|null} plannedOn
+ * @property {string} createdAt
+ * @property {Array<{id: string, spec: string, kind: string, number: string|null, stage: string, anomalies: {blocking: number,
+ *     warning: number}, conflicts: number}>} versions `anomalies` are counted by level; `conflicts` are the open ones.
+ * @property {Round[]} rounds
+ * @property {Array<{number: number, event: string, actor: string, at: string, version: string|null, details: Object}>} events
+ */
+
+/**
  * @typedef {Object} ReleaseSummary A release in a queue (design record §7.4).
  * @property {string} id
  * @property {string} status

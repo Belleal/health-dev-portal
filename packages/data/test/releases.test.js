@@ -23,13 +23,13 @@
 const { before, it } = require( "node:test" );
 const assert = require( "node:assert/strict" );
 const { migrateSchema } = require( "#schema" );
-const { ensureSpec, loadItems, storeVersion } = require( "#versions" );
+const { ensureSpec, loadAnomalies, loadItems, storeVersion } = require( "#versions" );
 const { memoryStore } = require( "#files" );
 const { addChangelogEntry } = require( "#changelog" );
 const { applyEdits, recheckVersion } = require( "#editing" );
-const { listReleases, loadRelease, submitRelease, submitRound } = require( "#releases" );
+const { listReleases, loadRelease, releaseOverview, submitRelease, submitRound } = require( "#releases" );
 const { eachDatabase, interleaved } = require( "./support/databases" );
-const { ACTOR, APPROVER, BY_EDITOR, NOW, cleanModule } = require( "./support/lifecycle" );
+const { ACTOR, APPROVER, BY_EDITOR, NOW, cleanModule, putUnderReview } = require( "./support/lifecycle" );
 const { codeListVersion, moduleVersion } = require( "./support/models" );
 
 const SUMMARY = Object.freeze( { bg: "Нова версия", en: null } );
@@ -119,5 +119,44 @@ eachDatabase( "Releases", ( db ) => {
         await db().run( "UPDATE versions SET stage = 'implementation', number = '1.0.0', approved_hash = content_hash WHERE id = ?", [ versions.module ] );
         await assert.rejects( submitRound( db(), versions.release, { actor: ACTOR, now: NOW } ),
             ( error ) => error.name === "SubmissionRefusedError" && error.reasons[ 0 ].rule === "nothing" );
+    } );
+
+    // The studio's release screens read this, never the versions' content, which for a code list of 39,005 items is heavy.
+    it( "gives a release's overview without any version's content, with the same rounds, comments and events", async () => {
+        // A release of its own: the earlier tests left theirs in states only their own shortcuts reach.
+        const mine = await developing( "e-overview", "module", cleanModule( "e-overview", null ) );
+        const list = await developing( "CL012", "code-list", codeListVersion( "CL012", [ "1", "2" ], null ) );
+        const release = await submitRelease( db(), { versions: [ mine, list ], summary: SUMMARY, actor: ACTOR, now: NOW } );
+        await db().run( "INSERT INTO conflicts ( id, version_id, item_key, created_at ) VALUES ( 'c-overview', ?, 'element:P001:contents/lrn#1', ? )", [ mine, NOW.toISOString() ] );
+        const comments = ( await db().get( "SELECT id FROM rounds WHERE release_id = ? AND round_no = 1", [ release ] ) ).id;
+        await db().run( "INSERT INTO comments ( id, round_id, comment_no, version_id, target, text, author, created_at ) VALUES ( 'cm-1', ?, 1, ?, NULL, 'Бележка', ?, ? )",
+            [ comments, mine, APPROVER, NOW.toISOString() ] );
+        const queries = [];
+        const spy = { dialect: db().dialect, all: ( sql, params ) => ( queries.push( sql ), db().all( sql, params ) ), get: ( sql, params ) => ( queries.push( sql ), db().get( sql, params ) ),
+            run: ( sql, params ) => db().run( sql, params ), batch: ( statements ) => db().batch( statements ), close: () => db().close() };
+        const overview = await releaseOverview( spy, release );
+        const full = await loadRelease( db(), release );
+        assert.deepEqual( [ overview.id, overview.status, overview.summary, overview.noticeDays, overview.plannedOn, overview.createdAt ],
+            [ full.id, full.status, full.summary, full.noticeDays, full.plannedOn, full.createdAt ] );
+        assert.deepEqual( overview.rounds, full.rounds );
+        assert.ok( overview.rounds[ 0 ].comments.length > 0 && overview.rounds[ 0 ].versions.length > 0 );
+        assert.deepEqual( overview.events, full.events );
+        const byId = ( list ) => [ ...list ].sort( ( a, b ) => a.id < b.id ? -1 : 1 );
+        assert.deepEqual( byId( overview.versions ), byId( full.versions.map( ( version ) => ( { id: version.id, spec: version.spec, kind: version.kind, number: version.number,
+            stage: version.stage, anomalies: { blocking: version.anomalies.filter( ( anomaly ) => anomaly.level === "blocking" ).length,
+                warning: version.anomalies.filter( ( anomaly ) => anomaly.level === "warning" ).length }, conflicts: version.id === mine ? 1 : 0 } ) ) ) );
+        // No version's content is read, and each table is read once however many versions the release holds.
+        assert.ok( !queries.some( ( sql ) => /\b(items|approved_items)\b/.test( sql ) ), queries.join( "\n" ) );
+        assert.equal( new Set( queries ).size, queries.length, queries.join( "\n" ) );
+        assert.equal( await releaseOverview( db(), "no-such-release" ), null );
+    } );
+
+    it( "counts a version's blocking and warning anomalies in the overview", async () => {
+        const release = await putUnderReview( db, versions.defective );
+        const anomalies = await loadAnomalies( db(), versions.defective );
+        const expected = { blocking: anomalies.filter( ( a ) => a.level === "blocking" ).length, warning: anomalies.filter( ( a ) => a.level === "warning" ).length };
+        assert.ok( expected.blocking > 0 );
+        const [ version ] = ( await releaseOverview( db(), release ) ).versions;
+        assert.deepEqual( [ version.id, version.anomalies, version.conflicts ], [ versions.defective, expected, 0 ] );
     } );
 } );

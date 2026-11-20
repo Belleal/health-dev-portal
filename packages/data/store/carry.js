@@ -22,8 +22,8 @@ const { ConstraintError } = require( "#database" );
 const { EditConflictError, applyEdits, authorOf, recheckVersion } = require( "#editing" );
 const { decodeContent, encodeContent } = require( "#items" );
 const { diffRows, keyRows, nextAfter } = require( "#item-diff" );
-const { guardStatements, staleStatement } = require( "#schema" );
-const { FrozenVersionError, findVersion, loadItems, loadVersion, rowStatements } = require( "#versions" );
+const { guardStatements, reviewStatement, staleStatement } = require( "#schema" );
+const { FrozenVersionError, UnderReviewError, editLogStatement, findVersion, loadItems, loadVersion, rowStatements } = require( "#versions" );
 
 // The development version edited without pause changes under the carry; past this, the approver's step decides.
 const ATTEMPTS = 3;
@@ -265,23 +265,24 @@ const editFor = async ( db, conflict, rows, chosen, seen ) => {
 };
 
 /**
- * Settles a conflict by the editor's choice: the upstream data, development's current data, or a combination the
- * editor wrote. The choice is applied as an edit (`applyEdits`) against the revision the editor saw, so it is checked
- * and its changelog written like any edit, and the conflict goes.
+ * Settles a conflict by the editor's choice: the upstream data, or development's current data. The upstream choice is
+ * applied as an edit (`applyEdits`) against the revision the editor saw, so it is checked and its changelog written like
+ * any edit; keeping the current data changes no item, and the edit log records that it was kept, and by whom. The
+ * conflict goes either way. Combining the two sides waits for the editing screens (plan 10).
  *
  * @method
  * @param {import( "#definitions" ).Database} db
  * @param {import( "#definitions" ).FileStore} store
  * @param {string} conflictId
- * @param {{choose: string, data?: Object, revision?: number|null, actor: string, now: Date}} choice `choose` is
- *     `upstream`, `current` or `combined`; `data` is the combined item's own fields; `revision` is the one `listConflicts`
- *     showed, `null` for an item development did not have, and is needed for all but `current`; `actor` and `now` say
- *     who chose and when, as for any edit (design record §10.1).
+ * @param {{choose: string, revision?: number|null, actor: string, now: Date}} choice `choose` is `upstream` or `current`;
+ *     `revision` is the one `listConflicts` showed, `null` for an item development did not have, and is needed for
+ *     `upstream`; `actor` and `now` say who chose and when, as for any edit (design record §10.1).
  * @returns {Promise<void>}
- * @throws {RangeError} When there is no such conflict.
- * @throws {TypeError} For a choice that is none, combined data that is not an object, no revision, or an item with
- *     nowhere to go.
+ * @throws {RangeError} When there is no such conflict, or it was settled meanwhile.
+ * @throws {TypeError} For a choice that is none (`combined` included), no revision, or an item with nowhere to go.
  * @throws {import( "#editing" ).EditConflictError} When the item has changed since the editor saw it; the conflict stays.
+ * @throws {import( "#versions" ).FrozenVersionError} When the version is frozen.
+ * @throws {import( "#versions" ).UnderReviewError} When its release is under review; the conflict stays.
  * @public
  */
 module.exports.resolveConflict = async ( db, store, conflictId, choice ) => {
@@ -291,31 +292,38 @@ module.exports.resolveConflict = async ( db, store, conflictId, choice ) => {
     if ( !conflict ) {
         throw new RangeError( `There is no conflict ${ conflictId }.` );
     }
-    let chosen;
-    if ( choice.choose === "upstream" ) {
-        chosen = parsed( conflict.upstream_data );
-    } else if ( choice.choose === "combined" ) {
-        if ( !choice.data || typeof choice.data !== "object" || Array.isArray( choice.data ) ) {
-            throw new TypeError( "A combined choice gives the item's own fields as an object." );
-        }
-        chosen = choice.data;
-    } else if ( choice.choose !== "current" ) {
-        throw new TypeError( `"${ choice.choose }" is not a choice: upstream, current and combined are.` );
+    if ( choice.choose === "combined" ) {
+        throw new TypeError( "Combining the two sides of a conflict waits for the editing screens (plan 10): choose upstream or current." );
     }
-    if ( choice.choose !== "current" ) {
+    if ( choice.choose !== "upstream" && choice.choose !== "current" ) {
+        throw new TypeError( `"${ choice.choose }" is not a choice: upstream and current are.` );
+    }
+    if ( choice.choose === "upstream" ) {
         if ( choice.revision === undefined ) {
             throw new TypeError( "A choice names the revision of the development item it was made on, as listConflicts gave it." );
         }
-        const edit = await editFor( db, conflict, await loadItems( db, conflict.version_id ), chosen, choice.revision );
+        const edit = await editFor( db, conflict, await loadItems( db, conflict.version_id ), parsed( conflict.upstream_data ), choice.revision );
         if ( edit ) {
             await applyEdits( db, store, conflict.version_id, [ edit ], author );
         }
     }
     try {
-        await db.batch( [ ...guardStatements( conflict.version_id ), { sql: "DELETE FROM conflicts WHERE id = ?", params: [ conflictId ] } ] );
+        await db.batch( [ ...guardStatements( conflict.version_id ),
+            // The conflict's version may have been submitted since the choice was read: its conflicts are the editor's to settle, not the approver's.
+            reviewStatement( conflict.version_id ),
+            // Settled meanwhile by another editor, the delete would land on nothing and the log row below on a conflict no one chose.
+            { sql: "INSERT INTO write_guards ( reason ) SELECT 'stale' WHERE NOT EXISTS ( SELECT 1 FROM conflicts WHERE id = ? )", params: [ conflictId ] },
+            { sql: "DELETE FROM conflicts WHERE id = ?", params: [ conflictId ] },
+            ...( choice.choose === "current" ? [ editLogStatement( conflict.version_id, author, { conflict: conflict.item_key, kept: "current" } ) ] : [] ) ] );
     } catch ( error ) {
         if ( error instanceof ConstraintError && error.constraint === "write_guard" ) {
             throw new FrozenVersionError( conflict.version_id );
+        }
+        if ( error instanceof ConstraintError && error.constraint === "review_guard" ) {
+            throw new UnderReviewError( conflict.version_id );
+        }
+        if ( error instanceof ConstraintError && error.constraint === "stale_guard" ) {
+            throw new RangeError( `There is no conflict ${ conflictId }.`, { cause: error } );
         }
         throw error;
     }

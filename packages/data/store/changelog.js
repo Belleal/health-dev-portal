@@ -19,7 +19,7 @@ const crypto = require( "node:crypto" );
 const { ConstraintError, insertStatements } = require( "#database" );
 const { guardStatements, reviewStatement, staleStatement } = require( "#schema" );
 const { readContent } = require( "#targets" );
-const { FrozenVersionError, UnderReviewError, findVersion, loadVersion, storeVersion } = require( "#versions" );
+const { FrozenVersionError, UnderReviewError, editLogStatement, findVersion, loadVersion, storeVersion } = require( "#versions" );
 const { compareContents } = require( "@health-dev-portal/spec-model/differences" );
 const { CHANGE_CATEGORY, CHANGE_ORIGIN, RELEASE_STATUS, STAGE } = require( "@health-dev-portal/spec-model/kinds" );
 const { compareNumbers } = require( "@health-dev-portal/spec-model/numbers" );
@@ -45,6 +45,10 @@ const insertEntry = ( versionId, entry ) => ( {
 // refresh in between could delete the detected entry and the change land on nothing.
 const DETECTED = `origin = '${ CHANGE_ORIGIN.DETECTED }'`;
 const BY_EDITOR = `origin = CASE WHEN ${ DETECTED } THEN '${ CHANGE_ORIGIN.EDITED }' ELSE origin END`;
+
+// Every write to an entry raises its revision, in the statement itself: a correction made on what an editor read is then
+// refused once anything has changed the entry since, however it was changed (an editor's save, a refresh after an upload).
+const REVISE = "revision = revision + 1";
 
 const categoryOf = ( category ) => {
     if ( !Object.values( CHANGE_CATEGORY ).includes( category ) ) {
@@ -81,7 +85,7 @@ const entryWrite = async ( db, entryId, set, params ) => {
     if ( !entry ) {
         throw new RangeError( `There is no changelog entry ${ entryId }.` );
     }
-    const results = await guarded( db, entry.version_id, [ { sql: `UPDATE changelog_entries SET ${ set } WHERE id = ?`, params: [ ...params, entryId ] } ], true );
+    const results = await guarded( db, entry.version_id, [ { sql: `UPDATE changelog_entries SET ${ set }, ${ REVISE } WHERE id = ?`, params: [ ...params, entryId ] } ], true );
     if ( results[ results.length - 1 ].changes === 0 ) {
         throw new RangeError( `There is no changelog entry ${ entryId }.` );
     }
@@ -109,7 +113,7 @@ const reconcile = ( versionId, differences, entries ) => {
             // A detected entry's category follows the difference; one the editor set stays theirs — decided in the statement,
             // since the editor may take the entry over after it was read.
             statements.push( { sql: `UPDATE changelog_entries SET category = CASE WHEN ${ DETECTED } THEN ? ELSE category END, target_kind = ?, target_identity = ?,
-                before_value = ?, after_value = ?, flagged = 0 WHERE id = ?`, params: [ difference.category, difference.target, difference.identity, before, after, entry.id ] } );
+                before_value = ?, after_value = ?, flagged = 0, ${ REVISE } WHERE id = ?`, params: [ difference.category, difference.target, difference.identity, before, after, entry.id ] } );
             counts.updated += 1;
         }
     }
@@ -122,7 +126,7 @@ const reconcile = ( versionId, differences, entries ) => {
             counts.removed += 1;
         }
         if ( entry.origin === CHANGE_ORIGIN.DETECTED || entry.flagged === 0 ) {
-            statements.push( { sql: `UPDATE changelog_entries SET flagged = 1 WHERE id = ? AND NOT ${ DETECTED } AND flagged = 0`, params: [ entry.id ] } );
+            statements.push( { sql: `UPDATE changelog_entries SET flagged = 1, ${ REVISE } WHERE id = ? AND NOT ${ DETECTED } AND flagged = 0`, params: [ entry.id ] } );
             counts.flagged += entry.origin === CHANGE_ORIGIN.DETECTED ? 0 : 1;
         }
     }
@@ -259,6 +263,132 @@ module.exports.addChangelogEntry = async ( db, versionId, entry ) => {
 };
 
 /**
+ * A correction refused because its entry is no longer at the revision it was made against: someone saved it, or a refresh
+ * after an upload changed it, since the editor read it (plan 9b). Nothing of the correction's batch is written.
+ *
+ * @public
+ */
+class StaleEntryError extends Error {
+
+    /**
+     * @param {string} entry The entry's ID.
+     * @param {number} revision The revision the correction was made against.
+     */
+    constructor( entry, revision ) {
+        super( `Changelog entry ${ entry } is no longer at revision ${ revision }: it changed since it was read.` );
+        this.name = "StaleEntryError";
+        this.entry = entry;
+        this.revision = revision;
+    }
+}
+module.exports.StaleEntryError = StaleEntryError;
+
+// Holds for an entry only at the revision it was read at, and fails the batch under `edit_guard` otherwise. An entry that
+// is gone fails it too: a detected one a refresh removed has no revision left to be at, and the write would otherwise
+// land on nothing without a word.
+const revisionStatement = ( entryId, revision ) => ( {
+    sql: "INSERT INTO write_guards ( reason ) SELECT 'edit' WHERE NOT EXISTS ( SELECT 1 FROM changelog_entries WHERE id = ? AND revision = ? )",
+    params: [ entryId, revision ]
+} );
+
+const CORRECTABLE = Object.freeze( [ [ "category", "category", categoryOf ], [ "textBg", "text_bg", ( text ) => text ], [ "textEn", "text_en", ( text ) => text ],
+    [ "dropped", "dropped", ( dropped ) => dropped ? 1 : 0 ] ] );
+
+/**
+ * Applies an editor's corrections to a version's changelog in one batch, all or nothing, and records who made them. Each
+ * correction of an entry names the revision the editor read it at, and is refused once the entry is no longer at it, so
+ * nothing is overwritten unseen. The check is made inside the batch, under the version's lock, where no other writer can
+ * come between it and the write. As the per-entry functions do, it makes a detected entry the editor's, and it refuses
+ * a frozen version and one under review.
+ *
+ * @method
+ * @param {import( "#definitions" ).Database} db
+ * @param {string} versionId
+ * @param {Array<{entry: string, revision: number, category?: string, textBg?: string|null, textEn?: string|null, dropped?: boolean}
+ *     |{add: {category: string, textBg: string|null, textEn: string|null, target?: string, identity?: string}}>} corrections
+ *     An entry's correction changes only the fields it gives; an `add` writes a new entry after the others. At most one
+ *     correction per entry.
+ * @param {{actor: string, now: Date}} options Who corrects, and when: recorded in the version's edit log as
+ *     `{ changelog: corrections }`.
+ * @returns {Promise<void>}
+ * @throws {StaleEntryError} When an entry is no longer at its revision, or is gone; nothing is written.
+ * @throws {FrozenVersionError} When the version is frozen.
+ * @throws {UnderReviewError} When its release is under review.
+ * @throws {RangeError} When there is no such version, or an entry is not in it.
+ * @throws {TypeError} For no author, corrections that are none, a category that is none, or an entry corrected twice.
+ * @public
+ */
+module.exports.correctChangelog = async ( db, versionId, corrections, options ) => {
+    // Required here: #editing requires this module for its refresh, and each destructuring the other at load would get an empty export.
+    const author = require( "#editing" ).authorOf( options );
+    if ( !Array.isArray( corrections ) ) {
+        throw new TypeError( "Corrections are an array." );
+    }
+    if ( !await db.get( "SELECT id FROM versions WHERE id = ?", [ versionId ] ) ) {
+        throw new RangeError( `There is no version ${ versionId }.` );
+    }
+    const checks = [];
+    const writes = [];
+    const read = new Map();
+    for ( const correction of corrections ) {
+        if ( !correction || typeof correction !== "object" ) {
+            throw new TypeError( "A correction is an object: an entry's changes, or an entry to add." );
+        }
+        if ( correction.add ) {
+            const entry = correction.add;
+            writes.push( insertEntry( versionId, { id: crypto.randomUUID(), category: categoryOf( entry.category ), origin: CHANGE_ORIGIN.EDITOR, target: entry.target || null,
+                identity: entry.identity || null, before: null, after: null, textBg: entry.textBg === undefined ? null : entry.textBg,
+                textEn: entry.textEn === undefined ? null : entry.textEn, key: null } ) );
+            continue;
+        }
+        if ( typeof correction.entry !== "string" || !Number.isInteger( correction.revision ) ) {
+            throw new TypeError( "A correction of an entry names it and the revision it was read at: { entry, revision, ... }." );
+        }
+        if ( read.has( correction.entry ) ) {
+            throw new TypeError( `Entry ${ correction.entry } is corrected twice in one save.` );
+        }
+        const row = await db.get( "SELECT version_id FROM changelog_entries WHERE id = ?", [ correction.entry ] );
+        if ( !row || row.version_id !== versionId ) {
+            throw new RangeError( `There is no changelog entry ${ correction.entry } in version ${ versionId }.` );
+        }
+        read.set( correction.entry, correction.revision );
+        const set = [ BY_EDITOR ];
+        const params = [];
+        for ( const [ field, column, check ] of CORRECTABLE ) {
+            if ( correction[ field ] !== undefined ) {
+                set.push( `${ column } = ?` );
+                params.push( check( correction[ field ] ) );
+            }
+        }
+        if ( set.length === 1 ) {
+            throw new TypeError( `The correction of entry ${ correction.entry } changes nothing.` );
+        }
+        checks.push( revisionStatement( correction.entry, correction.revision ) );
+        writes.push( { sql: `UPDATE changelog_entries SET ${ set.join( ", " ) }, ${ REVISE } WHERE id = ?`, params: [ ...params, correction.entry ] } );
+    }
+    if ( !corrections.length ) {
+        return;
+    }
+    try {
+        // Every check goes before the first write: each holds for the revisions as the batch found them, not as an earlier
+        // correction of the same save left them.
+        await guarded( db, versionId, [ ...checks, ...writes, editLogStatement( versionId, author, { changelog: corrections } ) ], true );
+    } catch ( error ) {
+        if ( error instanceof ConstraintError && error.constraint === "edit_guard" ) {
+            for ( const [ entry, revision ] of read ) {
+                const now = await db.get( "SELECT revision FROM changelog_entries WHERE id = ?", [ entry ] );
+                if ( !now || now.revision !== revision ) {
+                    throw new StaleEntryError( entry, revision );
+                }
+            }
+            // Put back to its revision in between: the batch was refused all the same, and no entry can be named as the cause.
+            throw new StaleEntryError( read.keys().next().value, read.values().next().value );
+        }
+        throw error;
+    }
+};
+
+/**
  * Compares two dotted version numbers part by part as whole numbers. It lives in the model now, beside the numbers'
  * other rules (design record §7.2); the changelog and the migration keep reading it here.
  *
@@ -333,7 +463,7 @@ module.exports.storeHistory = async ( db, spec, kind, history, attach ) => {
 };
 
 const ENTRY_FIELDS = `e.id, e.version_id, e.position_no, e.category, e.origin, e.target_kind, e.target_identity, e.before_value, e.after_value, e.text_bg,
-    e.text_en, e.dropped, e.flagged, e.difference_key, e.source`;
+    e.text_en, e.dropped, e.flagged, e.difference_key, e.source, e.revision`;
 const entryOf = ( row ) => ( { ...row, dropped: row.dropped === 1, flagged: row.flagged === 1, source: row.source === null ? null : JSON.parse( row.source ) } );
 
 /**

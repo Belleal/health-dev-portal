@@ -24,12 +24,12 @@ const { before, it } = require( "node:test" );
 const assert = require( "node:assert/strict" );
 const { checkContent } = require( "@health-dev-portal/importer/check" );
 const { migrateSchema } = require( "#schema" );
-const { ensureSpec, findVersion, loadAnomalies, loadItems, loadVersion, storeVersion } = require( "#versions" );
+const { editLogStatement, ensureSpec, findVersion, loadAnomalies, loadItems, loadVersion, storeVersion } = require( "#versions" );
 const { memoryStore } = require( "#files" );
 const { loadChangelog } = require( "#changelog" );
-const { loadIntoDevelopment, startDevelopment } = require( "#development" );
+const { listDevelopment, lastUpload, loadIntoDevelopment, startDevelopment } = require( "#development" );
 const { eachDatabase } = require( "./support/databases" );
-const { ACTOR, BY_EDITOR, putUnderReview } = require( "./support/lifecycle" );
+const { ACTOR, BY_EDITOR, NOW, putUnderReview } = require( "./support/lifecycle" );
 const { codeListVersion, moduleVersion } = require( "./support/models" );
 
 // Stored as the importer stores it: the derived parts as checkContent makes them, against nothing, since none of the lists
@@ -100,5 +100,35 @@ eachDatabase( "Development", ( db ) => {
         const { anomalies } = await loadIntoDevelopment( db(), store, "CL777", { ...codeListVersion( "CL777", [ "1", "1" ], null ), changeNotes: [] }, BY_EDITOR );
         assert.equal( ( await findVersion( db(), "CL777", { stage: "development" } ) ).base, null );
         assert.ok( anomalies.some( ( a ) => a.type === "duplicate-key" ) );
+    } );
+
+    const countsOf = async ( version ) => {
+        const anomalies = await loadAnomalies( db(), version );
+        return { blocking: anomalies.filter( ( a ) => a.level === "blocking" ).length, warning: anomalies.filter( ( a ) => a.level === "warning" ).length };
+    };
+
+    // The studio's development screen: every development version in one read, with what its row shows.
+    it( "lists each development version with its anomalies counted and its last upload named", async () => {
+        const row = ( rows, spec ) => rows.find( ( candidate ) => candidate.spec === spec );
+        let rows = await listDevelopment( db() );
+        assert.deepEqual( rows.map( ( candidate ) => candidate.spec ), [ "CL011", "CL777", "e-prescription", "e-referral" ] );
+        const module = row( rows, "e-prescription" );
+        assert.deepEqual( [ module.version, module.kind, module.base ], [ development, "module", testing ] );
+        assert.deepEqual( module.anomalies, await countsOf( development ) );
+        assert.ok( module.anomalies.blocking > 0 );
+        // Loaded as a workbook, before uploads were recorded by name: the upload is known, the file is not.
+        assert.deepEqual( module.lastUpload, { actor: ACTOR, at: NOW.toISOString(), file: null } );
+        assert.deepEqual( [ module.release.status, typeof module.release.id ], [ "returned", "string" ] );
+        const free = row( rows, "e-referral" );
+        assert.deepEqual( [ free.release, free.lastUpload, free.base ], [ null, null, ( await findVersion( db(), "e-referral", { stage: "production" } ) ).id ] );
+        // A named upload, then an edit after it: the last upload is still the upload.
+        const file = { name: "e-prescription.xlsx", size: 1234, sha256: "ab".repeat( 32 ) };
+        const later = new Date( "2026-11-06T08:00:00Z" );
+        await db().batch( [ editLogStatement( development, { actor: "uploader@example.test", now: later }, { upload: file } ) ] );
+        await db().batch( [ editLogStatement( development, { actor: "editor@example.test", now: new Date( "2026-11-06T09:00:00Z" ) }, [ { op: "update", item: 1, revision: 1 } ] ) ] );
+        rows = await listDevelopment( db() );
+        assert.deepEqual( row( rows, "e-prescription" ).lastUpload, { actor: "uploader@example.test", at: later.toISOString(), file: file } );
+        assert.deepEqual( await lastUpload( db(), development ), { actor: "uploader@example.test", at: later.toISOString(), file: file } );
+        assert.equal( await lastUpload( db(), testing ), null );
     } );
 } );

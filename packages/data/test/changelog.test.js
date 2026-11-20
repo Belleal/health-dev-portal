@@ -23,10 +23,14 @@
 const { before, describe, it } = require( "node:test" );
 const assert = require( "node:assert/strict" );
 const { migrateSchema } = require( "#schema" );
-const { ensureSpec, findVersion, storeContent, storeVersion } = require( "#versions" );
-const { compareNumbers, loadChangelog, storeHistory } = require( "#changelog" );
-const { eachDatabase } = require( "./support/databases" );
-const { rulesVersion } = require( "./support/models" );
+const { ensureSpec, findVersion, freezeVersion, loadItems, storeContent, storeVersion } = require( "#versions" );
+const { memoryStore } = require( "#files" );
+const { applyEdits } = require( "#editing" );
+const { addChangelogEntry, compareNumbers, correctChangelog, dropChangelogEntry, editChangelogEntry, loadChangelog, loadEntries, restoreChangelogEntry,
+    storeHistory } = require( "#changelog" );
+const { eachDatabase, interleaved } = require( "./support/databases" );
+const { ACTOR, BY_EDITOR, NOW, putUnderReview } = require( "./support/lifecycle" );
+const { moduleVersion, rulesVersion } = require( "./support/models" );
 
 const note = ( text, category, row ) => ( { category: category, text: text, source: { sheet: "Change Notes", row: row } } );
 const change = ( version, stagingDate, productionDate, notes ) => ( { version: version, stagingDate: stagingDate, productionDate: productionDate, notes: notes,
@@ -99,5 +103,110 @@ eachDatabase( "Changelog", ( db ) => {
         const twice = [ change( "1.3.12", null, null, [ note( "Първи блок", "non-breaking", 20 ) ] ), change( "1.3.12", null, null, [ note( "Втори блок", "non-breaking", 30 ) ] ) ];
         assert.deepEqual( await storeHistory( db(), "nomenclatures", "nomenclatures", twice ), { retired: 1, entries: 2 } );
         assert.deepEqual( ( await loadChangelog( db(), "nomenclatures" ) )[ 0 ].entries.map( ( entry ) => entry.text_bg ), [ "Първи блок", "Втори блок" ] );
+    } );
+} );
+
+// The studio's changelog screen saves what an editor corrected in one batch, each entry against the revision it was read
+// at, and records who (plan 9b, HEL-48). Each test builds its own spec, so none leans on another's entries.
+eachDatabase( "Changelog corrections", ( db ) => {
+
+    const store = memoryStore();
+    const LRN = "element:P001:contents/lrn#1|cardinality";
+    const NEW_NOTE = { category: "non-breaking", textBg: "Ново", textEn: "New" };
+
+    before( async () => migrateSchema( db() ) );
+
+    // A development version over a production one, with a detected entry (lrn's cardinality) and two the editor wrote.
+    const scenario = async ( spec ) => {
+        await ensureSpec( db(), spec, "module" );
+        const production = await storeVersion( db(), { spec: spec, kind: "module", number: "1.5.1", stage: "production", content: { ...moduleVersion(), spec: spec } } );
+        const development = await storeVersion( db(), { spec: spec, kind: "module", number: null, stage: "development", content: { ...moduleVersion( null ), spec: spec },
+            base: production } );
+        const lrn = ( await loadItems( db(), development ) ).find( ( row ) => row.identity === "contents/lrn" );
+        await applyEdits( db(), store, development, [ { op: "update", item: lrn.item_no, revision: lrn.revision, data: { ...JSON.parse( lrn.data ), cardinality: { min: 2, max: 2 } } } ],
+            BY_EDITOR );
+        const first = await addChangelogEntry( db(), development, { category: "breaking", textBg: "Първо", textEn: null } );
+        const second = await addChangelogEntry( db(), development, { category: "breaking", textBg: "Второ", textEn: null } );
+        const entries = await loadEntries( db(), development );
+        return { development, detected: entries.find( ( entry ) => entry.difference_key === LRN ), first: entries.find( ( entry ) => entry.id === first ),
+            second: entries.find( ( entry ) => entry.id === second ), lrn, production };
+    };
+    const byId = async ( version, id ) => ( await loadEntries( db(), version ) ).find( ( entry ) => entry.id === id );
+    const logOf = ( version ) => db().all( "SELECT actor, at, edits FROM edit_log WHERE version_id = ? ORDER BY edit_no", [ version ] );
+
+    it( "gives every entry a revision, raised by each write to it", async () => {
+        const { development, detected, first } = await scenario( "c-revisions" );
+        assert.deepEqual( [ detected.revision, first.revision ], [ 1, 1 ] );
+        await editChangelogEntry( db(), first.id, { textBg: "Поправено" } );
+        await dropChangelogEntry( db(), first.id );
+        await restoreChangelogEntry( db(), first.id );
+        assert.equal( ( await byId( development, first.id ) ).revision, 4 );
+    } );
+
+    it( "applies every correction in one batch and records who made them", async () => {
+        const { development, detected, first, second } = await scenario( "c-batch" );
+        const corrections = [ { entry: detected.id, revision: 1, category: "non-breaking", textBg: "Задължително" }, { entry: first.id, revision: 1, dropped: true },
+            { entry: second.id, revision: 1, textEn: "Second" }, { add: NEW_NOTE } ];
+        const logged = ( await logOf( development ) ).length;
+        assert.equal( await correctChangelog( db(), development, corrections, BY_EDITOR ), undefined );
+        const entries = await loadEntries( db(), development );
+        assert.deepEqual( [ detected, first, second ].map( ( entry ) => entries.find( ( candidate ) => candidate.id === entry.id ).revision ), [ 2, 2, 2 ] );
+        const corrected = entries.find( ( entry ) => entry.id === detected.id );
+        assert.deepEqual( [ corrected.origin, corrected.category, corrected.text_bg ], [ "edited", "non-breaking", "Задължително" ] );
+        assert.equal( entries.find( ( entry ) => entry.id === first.id ).dropped, true );
+        assert.equal( entries.find( ( entry ) => entry.id === second.id ).text_en, "Second" );
+        const added = entries[ entries.length - 1 ];
+        assert.deepEqual( [ added.origin, added.text_bg, added.text_en, added.revision ], [ "editor", "Ново", "New", 1 ] );
+        const rows = await logOf( development );
+        const row = rows[ rows.length - 1 ];
+        assert.deepEqual( [ rows.length, row.actor, row.at, JSON.parse( row.edits ) ], [ logged + 1, ACTOR, NOW.toISOString(), { changelog: corrections } ] );
+    } );
+
+    it( "refuses a correction made against an older revision, and writes nothing", async () => {
+        const { development, first, second } = await scenario( "c-stale" );
+        // Two editors read the entry at revision 1; the first saves.
+        await correctChangelog( db(), development, [ { entry: first.id, revision: 1, textBg: "Първият редактор" } ], BY_EDITOR );
+        const logged = ( await logOf( development ) ).length;
+        await assert.rejects( correctChangelog( db(), development, [ { entry: second.id, revision: 1, textBg: "Друго" }, { entry: first.id, revision: 1, textBg: "Вторият редактор" },
+            { add: NEW_NOTE } ], BY_EDITOR ), ( error ) => error.name === "StaleEntryError" && error.entry === first.id && error.revision === 1 );
+        assert.equal( ( await byId( development, first.id ) ).text_bg, "Първият редактор" );
+        assert.deepEqual( [ ( await byId( development, second.id ) ).text_bg, ( await byId( development, second.id ) ).revision ], [ "Второ", 1 ] );
+        assert.equal( ( await loadEntries( db(), development ) ).some( ( entry ) => entry.text_bg === "Ново" ), false );
+        assert.equal( ( await logOf( development ) ).length, logged );
+    } );
+
+    // The revision is checked inside the batch: another editor's save landing after the read and before the write is
+    // still caught, which a check made before the batch would let through.
+    it( "refuses a correction overtaken between its read and its write", async () => {
+        const { development, first } = await scenario( "c-overtaken" );
+        await assert.rejects( correctChangelog( interleaved( db(), () => correctChangelog( db(), development, [ { entry: first.id, revision: 1, textBg: "Първи" } ], BY_EDITOR ) ),
+            development, [ { entry: first.id, revision: 1, textBg: "Втори" } ], BY_EDITOR ), { name: "StaleEntryError" } );
+        assert.equal( ( await byId( development, first.id ) ).text_bg, "Първи" );
+    } );
+
+    it( "makes an open correction stale when a refresh after an upload changes the entry's values", async () => {
+        const { development, detected, lrn } = await scenario( "c-refresh" );
+        const row = ( await loadItems( db(), development ) ).find( ( candidate ) => candidate.item_no === lrn.item_no );
+        await applyEdits( db(), store, development, [ { op: "update", item: row.item_no, revision: row.revision, data: { ...JSON.parse( row.data ), cardinality: { min: 2, max: 3 } } } ],
+            BY_EDITOR );
+        const refreshed = await byId( development, detected.id );
+        assert.deepEqual( [ refreshed.revision, JSON.parse( refreshed.after_value ) ], [ 2, { min: 2, max: 3 } ] );
+        await assert.rejects( correctChangelog( db(), development, [ { entry: detected.id, revision: 1, textBg: "Пояснение" } ], BY_EDITOR ), { name: "StaleEntryError", entry: detected.id } );
+        await correctChangelog( db(), development, [ { entry: detected.id, revision: 2, textBg: "Пояснение" } ], BY_EDITOR );
+    } );
+
+    it( "refuses an entry that is not in the version, a frozen version, and a version under review", async () => {
+        const { development, first } = await scenario( "c-refused" );
+        const other = await scenario( "c-refused-other" );
+        await assert.rejects( correctChangelog( db(), development, [ { entry: other.first.id, revision: 1, textBg: "x" } ], BY_EDITOR ), { name: "RangeError" } );
+        await assert.rejects( correctChangelog( db(), development, [ { entry: "no-such-entry", revision: 1, textBg: "x" } ], BY_EDITOR ), { name: "RangeError" } );
+        await assert.rejects( correctChangelog( db(), development, [ { entry: first.id, revision: 1, category: "huge" } ], BY_EDITOR ), { name: "TypeError" } );
+        await assert.rejects( correctChangelog( db(), development, [ { entry: first.id, revision: 1, textBg: "x" } ], { actor: ACTOR } ), { name: "TypeError" } );
+        await freezeVersion( db(), other.development );
+        await assert.rejects( correctChangelog( db(), other.development, [ { entry: other.first.id, revision: 1, textBg: "x" } ], BY_EDITOR ), { name: "FrozenVersionError" } );
+        await putUnderReview( db, development );
+        await assert.rejects( correctChangelog( db(), development, [ { entry: first.id, revision: 1, textBg: "x" } ], BY_EDITOR ), { name: "UnderReviewError" } );
+        await assert.rejects( correctChangelog( db(), development, [ { add: NEW_NOTE } ], BY_EDITOR ), { name: "UnderReviewError" } );
+        assert.deepEqual( [ ( await byId( development, first.id ) ).text_bg, ( await logOf( development ) ).length ], [ "Първо", 1 ] );
     } );
 } );

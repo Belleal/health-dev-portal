@@ -32,7 +32,7 @@ const { applyEdits } = require( "#editing" );
 const { startDevelopment } = require( "#development" );
 const { carryChange, listConflicts, resolveConflict } = require( "#carry" );
 const { eachDatabase } = require( "./support/databases" );
-const { BY_EDITOR } = require( "./support/lifecycle" );
+const { BY_EDITOR, NOW, putUnderReview } = require( "./support/lifecycle" );
 const { moduleVersion } = require( "./support/models" );
 
 const imported = ( number ) => checkContent( "module", moduleVersion( number ), { codeLists: [], rules: null, catalogue: null } ).content;
@@ -140,5 +140,70 @@ eachDatabase( "Carry", ( db ) => {
     it( "does nothing for a spec without a development version", async () => {
         await ensureSpec( db(), "e-referral", "module" );
         assert.deepEqual( await carryChange( db(), store, "e-referral", afterChange, afterChange, implementation ), { applied: 0, conflicts: 0 } );
+    } );
+
+    // A conflict of a spec of its own, as the first test here makes one: development edited lrn's description, upstream
+    // changed its maximum length.
+    const conflicted = async ( spec ) => {
+        await ensureSpec( db(), spec, "module" );
+        const upstream = await storeVersion( db(), { spec: spec, kind: "module", number: "1.6.0", stage: "implementation", content: { ...imported( "1.6.0" ), spec: spec } } );
+        const own = await startDevelopment( db(), store, spec );
+        const lrn = ( await loadItems( db(), own ) ).find( ( row ) => row.identity === "contents/lrn" );
+        await applyEdits( db(), store, own, [ { op: "update", item: lrn.item_no, revision: lrn.revision,
+            data: { ...JSON.parse( lrn.data ), description: { bg: "редактирано", en: null } } } ], BY_EDITOR );
+        const was = ( await loadVersion( db(), upstream ) ).content;
+        const now = structuredClone( was );
+        now.messages[ 0 ].elements[ 0 ].children[ 0 ].constraint = { raw: "max=50, chars=an", maxLength: 50, charset: "an" };
+        await storeContent( db(), upstream, now, [] );
+        await carryChange( db(), store, spec, was, now, upstream );
+        const [ conflict ] = await listConflicts( db(), own );
+        return { own, conflict };
+    };
+    const logOf = ( version ) => db().all( "SELECT actor, at, edits FROM edit_log WHERE version_id = ? ORDER BY edit_no", [ version ] );
+
+    it( "resolves a conflict by keeping the current side, and records who did", async () => {
+        const { own, conflict } = await conflicted( "e-kept" );
+        const logged = ( await logOf( own ) ).length;
+        await resolveConflict( db(), store, conflict.id, { choose: "current", actor: "editor-two@example.test", now: NOW } );
+        assert.deepEqual( await listConflicts( db(), own ), [] );
+        const rows = await logOf( own );
+        assert.equal( rows.length, logged + 1 );
+        const last = rows[ rows.length - 1 ];
+        assert.deepEqual( [ last.actor, last.at, JSON.parse( last.edits ) ], [ "editor-two@example.test", NOW.toISOString(), { conflict: conflict.key, kept: "current" } ] );
+        assert.equal( ( await loadVersion( db(), own ) ).content.messages[ 0 ].elements[ 0 ].children[ 0 ].description.bg, "редактирано" );
+    } );
+
+    it( "resolves a conflict by taking the upstream side, as an edit that names who did", async () => {
+        const { own, conflict } = await conflicted( "e-taken" );
+        await resolveConflict( db(), store, conflict.id, { choose: "upstream", revision: conflict.revision, ...BY_EDITOR } );
+        const last = ( await logOf( own ) ).pop();
+        assert.equal( last.actor, BY_EDITOR.actor );
+        assert.equal( ( await loadVersion( db(), own ) ).content.messages[ 0 ].elements[ 0 ].children[ 0 ].constraint.maxLength, 50 );
+    } );
+
+    it( "refuses to resolve a conflict of a version under review, and keeps it", async () => {
+        const { own, conflict } = await conflicted( "e-reviewed" );
+        await putUnderReview( db, own );
+        const logged = ( await logOf( own ) ).length;
+        for ( const choice of [ { choose: "current" }, { choose: "upstream", revision: conflict.revision } ] ) {
+            await assert.rejects( resolveConflict( db(), store, conflict.id, { ...choice, ...BY_EDITOR } ), { name: "UnderReviewError" }, choice.choose );
+        }
+        assert.equal( ( await listConflicts( db(), own ) ).length, 1 );
+        assert.equal( ( await logOf( own ) ).length, logged );
+    } );
+
+    it( "refuses to resolve a conflict that is gone, writing no log row", async () => {
+        const { own, conflict } = await conflicted( "e-gone" );
+        await resolveConflict( db(), store, conflict.id, { choose: "current", ...BY_EDITOR } );
+        const logged = ( await logOf( own ) ).length;
+        await assert.rejects( resolveConflict( db(), store, conflict.id, { choose: "current", ...BY_EDITOR } ), { name: "RangeError" } );
+        assert.equal( ( await logOf( own ) ).length, logged );
+    } );
+
+    it( "refuses \"combined\" until the editing screens exist", async () => {
+        const { own, conflict } = await conflicted( "e-combined" );
+        await assert.rejects( resolveConflict( db(), store, conflict.id, { choose: "combined", data: { description: { bg: "x", en: null } }, revision: conflict.revision, ...BY_EDITOR } ),
+            { name: "TypeError" } );
+        assert.equal( ( await listConflicts( db(), own ) ).length, 1 );
     } );
 } );
