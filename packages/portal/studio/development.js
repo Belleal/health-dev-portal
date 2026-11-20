@@ -26,7 +26,7 @@ const exceptions = require( "@ti-engine/core/exceptions" );
 const { StaleEntryError, correctChangelog, loadEntries } = require( "@health-dev-portal/data/changelog" );
 const { listConflicts } = require( "@health-dev-portal/data/carry" );
 const { listDevelopment } = require( "@health-dev-portal/data/development" );
-const { submissionRefusals } = require( "@health-dev-portal/data/releases" );
+const { resubmissionRefusals, submissionRefusals } = require( "@health-dev-portal/data/releases" );
 const { loadAnomalies } = require( "@health-dev-portal/data/versions" );
 const { CHANGE_CATEGORY, RELEASE_STATUS } = require( "@health-dev-portal/spec-model/kinds" );
 const { specName } = require( "#spec-names" );
@@ -38,6 +38,10 @@ const { formatSofia } = require( "#studio/sofia-time" );
 const CATEGORIES = Object.freeze( Object.values( CHANGE_CATEGORY ) );
 const isObject = ( value ) => value !== null && typeof value === "object" && !Array.isArray( value );
 const isText = ( value ) => value === null || typeof value === "string";
+// The largest value of the revision column on PostgreSQL (int4). A revision beyond it is no revision of any entry, and the database
+// would refuse the save's guard with an error of its own, a 500, where SQLite answers it as stale: refused here, the same on both.
+const MAX_REVISION = 2147483647;
+const isRevision = ( value ) => Number.isInteger( value ) && value >= 1 && value <= MAX_REVISION;
 const isBlank = ( value ) => typeof value !== "string" || value.trim() === "";
 
 // An entry as the screen reads it: the stored columns it shows, and which of the two languages its text lacks, so that a
@@ -100,8 +104,8 @@ module.exports.developmentView = async ( db, session, language = "bg" ) => {
  * One development version's screen: its anomalies, its changelog entries each with the revision a save names, how many
  * conflicts with approved changes are open, and whether it can be submitted, and if not, by which rules.
  *
- * Whether it can be submitted is the data layer's own check, the one `submitRelease` applies: the rules are kept there
- * and read here, so that none is copied into the portal.
+ * Whether it can be submitted is the data layer's own check: `submitRelease`'s for a version in no release, and `submitRound`'s
+ * for one in a returned release. The rules are kept there and read here, so that none is copied into the portal.
  *
  * @method
  * @param {Object} db The portal's database.
@@ -111,7 +115,7 @@ module.exports.developmentView = async ( db, session, language = "bg" ) => {
  * @returns {Promise<{version: string, spec: string, name: string, kind: string, release: ({id: string, status: string}|null), editable: boolean,
  *     categories: string[], anomalies: Object[], entries: Object[], conflicts: number, canSubmit: boolean, blockers: string[]}>} `editable` is
  *     whether this person may correct it now: an editor of the spec, and the version not under review. `blockers` names the
- *     rules (`released`, `blocking`, `conflict`) that keep it from being submitted, none when `canSubmit`.
+ *     rules (`released`, `blocking`, `conflict`, `open`, `nothing`) that keep it from being submitted, none when `canSubmit`.
  * @throws {TiException} `E_SEC_UNAUTHORIZED_ACCESS` (403) for a person who reads no development version, or not this spec's;
  *     `E_WEB_INVALID_REQUEST_BODY` 422 with no spec, and 404 with `studio.refused.no-version` when the spec has no development version.
  * @public
@@ -129,8 +133,11 @@ module.exports.developmentVersionView = async ( db, session, spec, language = "b
     if ( !found ) {
         throw refuse( "studio.refused.no-version", exceptions.httpCode.C_404 );
     }
+    // A version in no release goes in by `submitRelease`'s check; one in a returned release goes back by `submitRound`'s, which has no
+    // `released` rule. Both checks are the data layer's, so that no rule is kept here.
+    const returned = found.release !== null && found.release.status === RELEASE_STATUS.RETURNED;
     const [ anomalies, entries, conflicts, refusals ] = await Promise.all( [ loadAnomalies( db, found.version ), loadEntries( db, found.version ),
-        listConflicts( db, found.version ), submissionRefusals( db, found.version ) ] );
+        listConflicts( db, found.version ), returned ? resubmissionRefusals( db, found.release.id ) : submissionRefusals( db, found.version ) ] );
     const own = editorSpecsOf( session );
     return {
         version: found.version,
@@ -172,7 +179,7 @@ const correctionOf = ( correction ) => {
         return { add: Object.fromEntries( Object.entries( add ).filter( ( [ , value ] ) => value !== undefined ) ) };
     }
     const fields = [ "category", "textBg", "textEn", "dropped" ];
-    if ( keys.some( ( key ) => ![ "entry", "revision", ...fields ].includes( key ) ) || typeof correction.entry !== "string" || correction.entry === "" || !Number.isInteger( correction.revision ) ) {
+    if ( keys.some( ( key ) => ![ "entry", "revision", ...fields ].includes( key ) ) || typeof correction.entry !== "string" || correction.entry === "" || !isRevision( correction.revision ) ) {
         throw refuse( "studio.refused.bad-correction" );
     }
     if ( correction.category !== undefined && !CATEGORIES.includes( correction.category ) ) {

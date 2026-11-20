@@ -229,6 +229,66 @@ module.exports.submitRelease = async ( db, input ) => {
     } );
 };
 
+const OPEN = Object.freeze( { version: null, rule: "open", message: "The release is under review already." } );
+
+// A release, as submitting a round reads it: one that is none, or abandoned, is no release to submit a round of.
+const releaseOf = async ( db, releaseId ) => {
+    const release = await db.get( "SELECT id, status FROM releases WHERE id = ?", [ releaseId ] );
+    if ( !release ) {
+        throw new RangeError( `There is no release ${ releaseId }.` );
+    }
+    if ( release.status === RELEASE_STATUS.ABANDONED ) {
+        throw new TypeError( `Release ${ releaseId } was abandoned.` );
+    }
+    return release;
+};
+
+// The round a release would submit, with the versions it adds, and why it may not go: nothing new in it, or the reasons
+// `refusalsOf` gives, or a version added past implementation (final review of plan 6b, I3). Read by `submitRound` and by
+// `resubmissionRefusals`, so that what the studio shows is what a submission applies.
+const roundOf = async ( db, releaseId, addIds ) => {
+    const members = [];
+    for ( const { id } of await db.all( "SELECT id FROM versions WHERE release_id = ?", [ releaseId ] ) ) {
+        members.push( await rowOf( db, id ) );
+    }
+    const added = [];
+    for ( const versionId of addIds ) {
+        added.push( await rowOf( db, versionId ) );
+    }
+    const round = [ ...members.filter( ( row ) => row.stage === STAGE.DEVELOPMENT || pending( row ) ), ...added ];
+    if ( !round.length ) {
+        return { members: members, added: added, round: round, reasons: [ { version: null, rule: "nothing", message: "Nothing in the release is new: no pending change, no version added." } ] };
+    }
+    const reasons = await refusalsOf( db, added, round, members );
+    // A version joins a release only while it is in implementation (§7.3): joining one in testing, it went on to
+    // production under the release's date, with no notice period of its own.
+    const past = members.filter( ( row ) => row.stage !== STAGE.DEVELOPMENT && row.stage !== STAGE.IMPLEMENTATION && row.stage !== STAGE.RETIRED );
+    if ( added.length && past.length ) {
+        reasons.push( ...added.map( ( row ) => ( { version: row.id, rule: "past",
+            message: `The release has gone past implementation (${ past[ 0 ].spec_id } is in ${ past[ 0 ].stage }); a version joins only a release in implementation (§7.3).` } ) ) );
+    }
+    return { members: members, added: added, round: round, reasons: reasons };
+};
+
+/**
+ * Why a release cannot go back for another round now, by the very check `submitRound` makes when nothing is added: the
+ * reasons it would be refused under, each as `{ version, rule, message }`, none when it can be submitted. It is how the studio
+ * says whether a version in a returned release can be resubmitted; a version in no release is asked of
+ * `submissionRefusals`.
+ *
+ * @method
+ * @param {import( "#definitions" ).Database} db
+ * @param {string} releaseId
+ * @returns {Promise<Array<{version: string|null, rule: string, message: string}>>} `open` while a round is under review.
+ * @throws {RangeError} For a release that is none.
+ * @throws {TypeError} For an abandoned release.
+ * @public
+ */
+module.exports.resubmissionRefusals = async ( db, releaseId ) => {
+    const release = await releaseOf( db, releaseId );
+    return release.status === RELEASE_STATUS.REVIEW ? [ OPEN ] : ( await roundOf( db, releaseId, [] ) ).reasons;
+};
+
 /**
  * Submits the next round of a release (design record §7.4): a returned release again, with its editors' changes; or an
  * accepted one, with the changes pending in implementation and any development version joining it there (§7.3). The
@@ -249,36 +309,11 @@ module.exports.submitRelease = async ( db, input ) => {
 module.exports.submitRound = async ( db, releaseId, input ) => {
     const author = authorOf( input );
     return retrying( db, async () => {
-        const release = await db.get( "SELECT id, status FROM releases WHERE id = ?", [ releaseId ] );
-        if ( !release ) {
-            throw new RangeError( `There is no release ${ releaseId }.` );
-        }
-        if ( release.status === RELEASE_STATUS.ABANDONED ) {
-            throw new TypeError( `Release ${ releaseId } was abandoned.` );
-        }
+        const release = await releaseOf( db, releaseId );
         if ( release.status === RELEASE_STATUS.REVIEW ) {
-            throw new SubmissionRefusedError( [ { version: null, rule: "open", message: "The release is under review already." } ] );
+            throw new SubmissionRefusedError( [ OPEN ] );
         }
-        const members = [];
-        for ( const { id } of await db.all( "SELECT id FROM versions WHERE release_id = ?", [ releaseId ] ) ) {
-            members.push( await rowOf( db, id ) );
-        }
-        const added = [];
-        for ( const versionId of input.add || [] ) {
-            added.push( await rowOf( db, versionId ) );
-        }
-        const round = [ ...members.filter( ( row ) => row.stage === STAGE.DEVELOPMENT || pending( row ) ), ...added ];
-        if ( !round.length ) {
-            throw new SubmissionRefusedError( [ { version: null, rule: "nothing", message: "Nothing in the release is new: no pending change, no version added." } ] );
-        }
-        const reasons = await refusalsOf( db, added, round, members );
-        // A version joins a release only while it is in implementation (§7.3): joining one in testing, it went on to
-        // production under the release's date, with no notice period of its own (final review of plan 6b, I3).
-        const past = members.filter( ( row ) => row.stage !== STAGE.DEVELOPMENT && row.stage !== STAGE.IMPLEMENTATION && row.stage !== STAGE.RETIRED );
-        if ( added.length && past.length ) {
-            reasons.push( ...added.map( ( row ) => ( { version: row.id, rule: "past",
-                message: `The release has gone past implementation (${ past[ 0 ].spec_id } is in ${ past[ 0 ].stage }); a version joins only a release in implementation (§7.3).` } ) ) );
-        }
+        const { added, round, reasons } = await roundOf( db, releaseId, input.add || [] );
         if ( reasons.length ) {
             throw new SubmissionRefusedError( reasons );
         }

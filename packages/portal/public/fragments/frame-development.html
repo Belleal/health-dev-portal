@@ -34,7 +34,7 @@
             </template>
             <template x-if="hasVersions()">
                 <section class="ti-panel" aria-labelledby="ti-development-list-title">
-                    <h2 id="ti-development-list-title" x-text-label="studio.development.list-title">Development versions</h2>
+                    <h2 id="ti-development-list-title" tabindex="-1" x-text-label="studio.development.list-title">Development versions</h2>
                     <table class="ti-table" id="ti-development-list">
                         <thead>
                             <tr>
@@ -140,6 +140,8 @@
                                     </template>
                                 </p>
                                 <dl>
+                                    <dt x-text-label="studio.development.category">Category</dt>
+                                    <dd class="ti-development-category" x-text="one.categoryText"></dd>
                                     <dt x-text-label="studio.development.origin">Origin</dt>
                                     <dd x-text="one.originText"></dd>
                                     <dt x-text-label="studio.development.before">Before</dt>
@@ -151,7 +153,7 @@
                                     <div>
                                         <div>
                                             <label x-bind:for="one.categoryId" x-text-label="studio.development.category">Category</label>
-                                            <select x-bind:id="one.categoryId" x-bind:name="one.categoryId" @change="setCategory( one.id, $event.target.value )">
+                                            <select x-bind:id="one.categoryId" x-bind:name="one.categoryId" x-bind:disabled="isSaving()" @change="setCategory( one.id, $event.target.value )">
                                                 <template x-for="option in one.options" x-bind:key="option.id">
                                                     <option x-bind:value="option.id" x-bind:selected="option.selected" x-text="option.text"></option>
                                                 </template>
@@ -159,14 +161,14 @@
                                         </div>
                                         <div>
                                             <label x-bind:for="one.bgId" x-text-label="studio.development.text-bg">Text in Bulgarian</label>
-                                            <textarea x-bind:id="one.bgId" x-bind:name="one.bgId" lang="bg" rows="3" x-bind:value="one.draftBg" @input="setText( one.id, 'textBg', $event.target.value )"></textarea>
+                                            <textarea x-bind:id="one.bgId" x-bind:name="one.bgId" lang="bg" rows="3" x-bind:disabled="isSaving()" x-bind:value="one.draftBg" @input="setText( one.id, 'textBg', $event.target.value )"></textarea>
                                         </div>
                                         <div>
                                             <label x-bind:for="one.enId" x-text-label="studio.development.text-en">Text in English</label>
-                                            <textarea x-bind:id="one.enId" x-bind:name="one.enId" lang="en" rows="3" x-bind:value="one.draftEn" @input="setText( one.id, 'textEn', $event.target.value )"></textarea>
+                                            <textarea x-bind:id="one.enId" x-bind:name="one.enId" lang="en" rows="3" x-bind:disabled="isSaving()" x-bind:value="one.draftEn" @input="setText( one.id, 'textEn', $event.target.value )"></textarea>
                                         </div>
                                         <div>
-                                            <input type="checkbox" x-bind:id="one.droppedId" x-bind:name="one.droppedId" x-bind:checked="one.draftDropped" @change="setDropped( one.id, $event.target.checked )"/>
+                                            <input type="checkbox" x-bind:id="one.droppedId" x-bind:name="one.droppedId" x-bind:checked="one.draftDropped" x-bind:disabled="isSaving()" @change="setDropped( one.id, $event.target.checked )"/>
                                             <label x-bind:for="one.droppedId" x-text-label="studio.development.dropped">Dropped: not shown in the published changes</label>
                                         </div>
                                     </div>
@@ -182,6 +184,44 @@
                             </li>
                         </template>
                     </ol>
+                </template>
+                <template x-if="isEditable()">
+                    <fieldset id="ti-development-add" class="ti-panel">
+                        <legend x-text-label="studio.development.add-title">Add a change</legend>
+                        <p id="ti-development-add-hint" x-text-label="studio.development.add-hint">A change you add is saved with your other corrections, in the one save.</p>
+                        <div>
+                            <label for="ti-development-add-category" x-text-label="studio.development.category">Category</label>
+                            <select id="ti-development-add-category" name="ti-development-add-category" aria-describedby="ti-development-add-hint" x-bind:disabled="isSaving()" @change="setAddCategory( $event.target.value )">
+                                <template x-for="option in addOptions" x-bind:key="option.id">
+                                    <option x-bind:value="option.id" x-bind:selected="option.selected" x-text="option.text"></option>
+                                </template>
+                            </select>
+                        </div>
+                        <div>
+                            <label for="ti-development-add-bg" x-text-label="studio.development.text-bg">Text in Bulgarian</label>
+                            <textarea id="ti-development-add-bg" name="ti-development-add-bg" lang="bg" rows="3" x-bind:disabled="isSaving()" x-bind:value="addBg" @input="setAddText( 'textBg', $event.target.value )"></textarea>
+                        </div>
+                        <div>
+                            <label for="ti-development-add-en" x-text-label="studio.development.text-en">Text in English</label>
+                            <textarea id="ti-development-add-en" name="ti-development-add-en" lang="en" rows="3" x-bind:disabled="isSaving()" x-bind:value="addEn" @input="setAddText( 'textEn', $event.target.value )"></textarea>
+                        </div>
+                        <button type="button" id="ti-development-add-button" class="ti-btn" x-bind:disabled="cannotAdd()" @click="addEntry()" x-text-label="studio.development.add">Add</button>
+                        <template x-if="hasQueued()">
+                            <div>
+                                <h3 x-text-label="studio.development.queued">Changes to add, not saved yet</h3>
+                                <ul id="ti-development-queued">
+                                    <template x-for="one in additions" x-bind:key="one.id">
+                                        <li>
+                                            <strong x-text="one.categoryText"></strong>
+                                            <span lang="bg" x-text="one.textBg"></span>
+                                            <span lang="en" x-text="one.textEn"></span>
+                                            <button type="button" class="ti-btn sm" x-bind:disabled="isSaving()" @click="removeQueued( one.id )" x-text-label="studio.development.remove-queued">Remove</button>
+                                        </li>
+                                    </template>
+                                </ul>
+                            </div>
+                        </template>
+                    </fieldset>
                 </template>
                 <template x-if="isEditable()">
                     <div>

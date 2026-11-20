@@ -27,7 +27,7 @@ const { ensureSpec, loadAnomalies, loadItems, storeVersion } = require( "#versio
 const { memoryStore } = require( "#files" );
 const { addChangelogEntry } = require( "#changelog" );
 const { applyEdits, recheckVersion } = require( "#editing" );
-const { listReleases, loadRelease, releaseOverview, submissionRefusals, submitRelease, submitRound } = require( "#releases" );
+const { listReleases, loadRelease, releaseOverview, resubmissionRefusals, submissionRefusals, submitRelease, submitRound } = require( "#releases" );
 const { eachDatabase, interleaved } = require( "./support/databases" );
 const { ACTOR, APPROVER, BY_EDITOR, NOW, cleanModule, putUnderReview } = require( "./support/lifecycle" );
 const { codeListVersion, moduleVersion } = require( "./support/models" );
@@ -91,6 +91,28 @@ eachDatabase( "Releases", ( db ) => {
         assert.deepEqual( await rulesOf( versions.module ), [ "released" ] );
         assert.deepEqual( await rulesOf( versions.other ), [] );
         await assert.rejects( submissionRefusals( db(), "no-such-version" ), RangeError );
+    } );
+
+    // A version in a returned release is resubmitted by submitRound, which has no `released` rule: it is asked of the release, and by the check the round applies.
+    it( "says why a returned release cannot go back for another round, by the check submitRound applies", async () => {
+        const mine = await developing( "e-resubmit", "module", cleanModule( "e-resubmit", null ) );
+        const release = await submitRelease( db(), { versions: [ mine ], summary: SUMMARY, actor: ACTOR, now: NOW } );
+        const rulesOf = async () => ( await resubmissionRefusals( db(), release ) ).map( ( reason ) => reason.rule );
+        const refusedBy = async () => ( await submitRound( db(), release, { actor: ACTOR, now: NOW } ).then( () => null, ( error ) => error.reasons.map( ( reason ) => reason.rule ) ) );
+        assert.deepEqual( await rulesOf(), [ "open" ], "under review" );
+        await db().run( "UPDATE releases SET status = 'returned' WHERE id = ?", [ release ] );
+        assert.deepEqual( [ await submissionRefusals( db(), mine ).then( ( reasons ) => reasons.map( ( reason ) => reason.rule ) ), await rulesOf() ], [ [ "released" ], [] ],
+            "the version is refused as released by a first submission, and not by a round" );
+        await db().run( "INSERT INTO anomalies ( version_id, anomaly_no, item_no, type, level, message, sheet, row_number, column_number, details ) VALUES ( ?, 9001, NULL, 'synthetic', 'blocking', 'A synthetic blocking anomaly', NULL, NULL, NULL, '{}' )", [ mine ] );
+        await db().run( "INSERT INTO conflicts ( id, version_id, item_key, created_at ) VALUES ( 'c-resubmit', ?, 'element:P001:contents/lrn#1', ? )", [ mine, NOW.toISOString() ] );
+        assert.deepEqual( await rulesOf(), [ "blocking", "conflict" ] );
+        assert.deepEqual( await refusedBy(), [ "blocking", "conflict" ], "and the round is refused for the same rules" );
+        await db().run( "DELETE FROM anomalies WHERE version_id = ?", [ mine ] );
+        await db().run( "DELETE FROM conflicts WHERE id = 'c-resubmit'" );
+        assert.deepEqual( await rulesOf(), [] );
+        await db().run( "UPDATE releases SET status = 'abandoned' WHERE id = ?", [ release ] );
+        await assert.rejects( resubmissionRefusals( db(), release ), TypeError );
+        await assert.rejects( resubmissionRefusals( db(), "no-such-release" ), RangeError );
     } );
 
     // Two submissions at once both find the version free; under its lock only one may take it.

@@ -855,6 +855,8 @@
         // A text cleared is a text the entry no longer has, which the data layer keeps as none and the screen marks as missing.
         const wire = ( text ) => text === "" ? null : text;
         const isBlank = ( text ) => text.trim() === "";
+        // Numbers the entries queued to add, so that each has a key of its own in the list.
+        let additionCounter = 0;
         const uploadText = ( upload ) => upload === null || upload === undefined ? label( "studio.development.no-upload", "Nothing uploaded" )
             : `${ String( upload.by ) }, ${ String( upload.atText ) }, ${ upload.file === null || upload.file === undefined ? label( "studio.development.no-file", "no file recorded" ) : String( upload.file ) }`;
         const anomaliesText = ( counts ) => `${ label( "studio.upload.blocking", "Blocking" ) } ${ Number( counts.blocking ) } · ${ label( "studio.upload.warnings", "Warnings" ) } ${ Number( counts.warning ) }`;
@@ -863,6 +865,7 @@
         // in words, as a colour alone would not.
         const refreshRow = ( row, categories ) => {
             row.options = categories.map( ( id ) => ( { id: id, text: label( `studio.development.categories.${ id }`, id ), selected: id === row.draftCategory } ) );
+            row.categoryText = label( `studio.development.categories.${ row.draftCategory }`, row.draftCategory );
             row.edited = row.draftCategory !== row.category || row.draftBg !== row.textBg || row.draftEn !== row.textEn || row.draftDropped !== row.dropped;
             row.marks = [
                 [ "dropped", row.draftDropped, "studio.development.mark-dropped", "Dropped" ],
@@ -896,6 +899,7 @@
             draftDropped: entry.dropped === true,
             options: [],
             marks: [],
+            categoryText: "",
             edited: false
         }, categories );
         return {
@@ -917,6 +921,12 @@
             editable: false,
             categories: [],
             entries: [],
+            // The entries the person has queued to add, kept like the corrections until the save: each `{ id, category, categoryText, textBg, textEn }`.
+            additions: [],
+            addCategory: "",
+            addOptions: [],
+            addBg: "",
+            addEn: "",
             blocking: [],
             warnings: [],
             blockingTitle: "",
@@ -1007,7 +1017,46 @@
             },
 
             isDirty() {
-                return this.entries.some( ( row ) => row.edited );
+                return this.entries.some( ( row ) => row.edited ) || this.additions.length > 0;
+            },
+
+            hasQueued() {
+                return this.additions.length > 0;
+            },
+
+            // An entry to add needs a category and some text in one language at least; the data layer would take none, and a change that says
+            // nothing in either language is not worth a row.
+            cannotAdd() {
+                return this.saving || this.addCategory === "" || ( isBlank( this.addBg ) && isBlank( this.addEn ) );
+            },
+
+            // The form's category list, with the one chosen marked: a `<select>` cannot take its chosen option from a comparison in the template.
+            refreshAddOptions() {
+                this.addOptions = this.categories.map( ( id ) => ( { id: id, text: label( `studio.development.categories.${ id }`, id ), selected: id === this.addCategory } ) );
+            },
+
+            setAddCategory( value ) {
+                this.addCategory = String( value );
+                this.refreshAddOptions();
+            },
+
+            setAddText( field, value ) {
+                this[ field === "textBg" ? "addBg" : "addEn" ] = String( value );
+            },
+
+            // Queues what the form holds, to be saved with the corrections in the one request; nothing is written yet.
+            addEntry() {
+                if ( this.cannotAdd() ) {
+                    return;
+                }
+                this.additions.push( { id: `added-${ ++additionCounter }`, category: this.addCategory, categoryText: label( `studio.development.categories.${ this.addCategory }`, this.addCategory ),
+                    textBg: this.addBg, textEn: this.addEn } );
+                this.addBg = "";
+                this.addEn = "";
+            },
+
+            removeQueued( id ) {
+                this.additions = this.additions.filter( ( one ) => one.id !== id );
             },
 
             cannotSave() {
@@ -1022,7 +1071,19 @@
             open( spec ) {
                 this.selected = String( spec );
                 this.statusText = "";
-                return this.read();
+                return this.read().then( () => this.focusOn( "ti-development-version-title" ) );
+            },
+
+            // Moves focus to an element once the screen has drawn it. The button that was pressed to get here is gone by then (the template
+            // swaps the list for the version and back), and focus left on a removed element falls back to the page: a keyboard or screen
+            // reader user would start again from the top (WCAG 2.4.3).
+            focusOn( id ) {
+                this.$nextTick( () => {
+                    const element = document.getElementById( id );
+                    if ( element ) {
+                        element.focus();
+                    }
+                } );
             },
 
             // Back to the list. Corrections not saved are not dropped without being asked: the person saves or discards them first.
@@ -1034,7 +1095,7 @@
                 this.selected = "";
                 this.statusText = "";
                 this.entries = [];
-                return this.load();
+                return this.load().then( () => this.focusOn( "ti-development-list-title" ) );
             },
 
             read() {
@@ -1076,6 +1137,12 @@
                 this.moreBlockingText = more( blocking.length );
                 this.moreWarningsText = more( warnings.length );
                 this.entries = list( data.entries ).map( ( entry ) => rowOf( entry, this.categories ) );
+                // A version read afresh has nothing queued: a save has just written what was.
+                this.additions = [];
+                this.addBg = "";
+                this.addEn = "";
+                this.addCategory = this.categories.length > 0 ? this.categories[ 0 ] : "";
+                this.refreshAddOptions();
             },
 
             rowOf( id ) {
@@ -1111,12 +1178,15 @@
                     Object.assign( row, { draftCategory: row.category, draftBg: row.textBg, draftEn: row.textEn, draftDropped: row.dropped } );
                     refreshRow( row, this.categories );
                 }
+                this.additions = [];
+                this.addBg = "";
+                this.addEn = "";
                 this.statusText = label( "studio.development.discarded", "The corrections are discarded." );
             },
 
             // The corrections, each of an entry that has changed and naming the revision it was read at, with only the fields that changed.
             corrections() {
-                return this.entries.filter( ( row ) => row.edited ).map( ( row ) => {
+                const edits = this.entries.filter( ( row ) => row.edited ).map( ( row ) => {
                     const correction = { entry: row.id, revision: row.revision };
                     if ( row.draftCategory !== row.category ) {
                         correction.category = row.draftCategory;
@@ -1132,6 +1202,8 @@
                     }
                     return correction;
                 } );
+                // The entries to add go in the same request: one save, all or nothing.
+                return [ ...edits, ...this.additions.map( ( one ) => ( { add: { category: one.category, textBg: wire( one.textBg ), textEn: wire( one.textEn ) } } ) ) ];
             },
 
             save() {

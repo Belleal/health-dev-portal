@@ -230,7 +230,9 @@
             "blocker": {
                 "released": { "bg": "вече е в издание", "en": "it is in a release already" },
                 "blocking": { "bg": "има блокираща аномалия", "en": "it has a blocking anomaly" },
-                "conflict": { "bg": "има неразрешен конфликт", "en": "it has an open conflict" }
+                "conflict": { "bg": "има неразрешен конфликт", "en": "it has an open conflict" },
+                "open": { "bg": "изданието вече е за преглед", "en": "its release is under review already" },
+                "nothing": { "bg": "в изданието няма нищо ново", "en": "nothing in its release is new" }
             },
             "anomalies": { "bg": "Аномалии", "en": "Anomalies" },
             "changelog": { "bg": "Списък с промени", "en": "Changelog" },
@@ -268,6 +270,11 @@
             "saved": { "bg": "Поправките са записани.", "en": "The corrections are saved." },
             "nothing-to-save": { "bg": "Няма поправки за записване.", "en": "There are no corrections to save." },
             "discarded": { "bg": "Поправките са отказани.", "en": "The corrections are discarded." },
+            "add-title": { "bg": "Добавяне на промяна", "en": "Add a change" },
+            "add-hint": { "bg": "Добавената промяна се записва заедно с другите ви поправки, с един запис.", "en": "A change you add is saved with your other corrections, in the one save." },
+            "add": { "bg": "Добави", "en": "Add" },
+            "queued": { "bg": "Промени за добавяне, още не са записани", "en": "Changes to add, not saved yet" },
+            "remove-queued": { "bg": "Премахни", "en": "Remove" },
             "save-first": { "bg": "Запишете или откажете поправките си първо.", "en": "Save or discard your corrections first." },
             "stale-changed": { "bg": "Тази промяна е била променена, след като я отворихте. Показана е новата ѝ версия вместо вашата поправка; останалите ви поправки са запазени и още не са записани.", "en": "This change was altered after you opened it. Its newer version is shown in place of your correction; your other corrections are kept and not saved yet." },
             "stale-gone": { "bg": "Тази промяна вече я няма: качване я е премахнало, след като я отворихте. Останалите ви поправки са запазени и още не са записани.", "en": "This change is gone: an upload removed it after you opened it. Your other corrections are kept and not saved yet." }

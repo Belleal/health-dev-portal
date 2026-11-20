@@ -303,6 +303,10 @@ describe( "The Development screen and the changelog's save", { skip: !SEEDED && 
             [ "an entry added with no category", { version: version, corrections: [ { add: { textBg: "x", textEn: "y" } } ] } ],
             [ "an entry added with a category that is none", { version: version, corrections: [ { add: { category: "huge", textBg: "x", textEn: "y" } } ] } ],
             [ "an entry added that is not an object", { version: version, corrections: [ { add: "x" } ] } ],
+            [ "a revision out of range for PostgreSQL's int4", { version: version, corrections: [ { entry: entry.id, revision: 3000000000, textEn: "x" } ] } ],
+            [ "a revision that is huge", { version: version, corrections: [ { entry: entry.id, revision: 1e300, textEn: "x" } ] } ],
+            [ "a revision that is zero", { version: version, corrections: [ { entry: entry.id, revision: 0, textEn: "x" } ] } ],
+            [ "a revision that is negative", { version: version, corrections: [ { entry: entry.id, revision: -1, textEn: "x" } ] } ],
             [ "an addition beside an entry", { version: version, corrections: [ { ...good, add: { category: "breaking", textBg: "x", textEn: "y" } } ] } ]
         ];
         for ( const [ name, body ] of malformed ) {
@@ -334,6 +338,29 @@ describe( "The Development screen and the changelog's save", { skip: !SEEDED && 
             assert.deepEqual( ( await submissionRefusals( db, id ) ).map( ( reason ) => reason.rule ), [ "blocking", "conflict" ] );
             await assert.rejects( submitRelease( db, { versions: [ id ], summary: { bg: null, en: null }, actor: "local:editor", now: new Date() } ), { name: "SubmissionRefusedError" } );
         } );
+    } );
+
+    // A returned release goes back through submitRound, which has no `released` rule: the screen asks the release, not the submission.
+    it( "a version in a returned release says whether it can go back, by the check a round applies", async () => {
+        const id = await versionId( "CL008" );
+        await withDatabase( async ( db ) => {
+            await db.run( "DELETE FROM anomalies WHERE version_id = ?", [ id ] );
+            await db.run( "DELETE FROM conflicts WHERE version_id = ?", [ id ] );
+            const release = await submitRelease( db, { versions: [ id ], summary: { bg: null, en: null }, actor: "local:editor", now: new Date() } );
+            await db.run( "UPDATE releases SET status = 'returned' WHERE id = ?", [ release ] );
+        } );
+        const returned = await versionOf( "CL008" );
+        assert.deepEqual( [ returned.release.status, returned.editable, returned.canSubmit, returned.blockers ], [ "returned", true, true, [] ], "a returned release can go back" );
+        await withDatabase( ( db ) => db.run( "INSERT INTO anomalies ( version_id, anomaly_no, item_no, type, level, message, sheet, row_number, column_number, details ) VALUES ( ?, 9002, NULL, 'synthetic', 'blocking', 'A synthetic blocking anomaly', NULL, NULL, NULL, '{}' )", [ id ] ) );
+        const blocked = await versionOf( "CL008" );
+        assert.deepEqual( [ blocked.canSubmit, blocked.blockers ], [ false, [ "blocking" ] ] );
+        await withDatabase( ( db ) => db.run( "DELETE FROM anomalies WHERE version_id = ?", [ id ] ) );
+        // Under review the release is open, and nothing goes back.
+        const release = returned.release.id;
+        await withDatabase( ( db ) => db.run( "UPDATE releases SET status = 'review' WHERE id = ?", [ release ] ) );
+        const reviewing = await versionOf( "CL008" );
+        assert.deepEqual( [ reviewing.canSubmit, reviewing.editable ], [ false, false ] );
+        await withDatabase( ( db ) => db.run( "UPDATE releases SET status = 'returned' WHERE id = ?", [ release ] ) );
     } );
 
     // Last: it leaves CL009's development version under review.
@@ -472,6 +499,114 @@ describe( "The Development screen and the changelog's save", { skip: !SEEDED && 
                 const marks = await page.$$eval( "#ti-development-entries li strong", ( elements ) => elements.map( ( element ) => element.textContent.trim() ) );
                 assert.ok( marks.includes( "Dropped" ), marks.join( "|" ) );
                 assert.ok( marks.includes( "English text missing" ), marks.join( "|" ) );
+                // The category is read as well as the texts, in the person's language (design §6.2).
+                const categories = await page.$$eval( "#ti-development-entries .ti-development-category", ( elements ) => elements.map( ( element ) => element.textContent.trim() ) );
+                assert.equal( categories.length, version.entries.length, "each entry shows its category" );
+                assert.ok( categories.every( ( text ) => [ "Breaking", "Non-breaking", "Dropped from the plan" ].includes( text ) ), categories.join( "|" ) );
+                assert.equal( await page.$( "#ti-development-add-button" ), null, "no form to add an entry for a reader" );
+            } finally {
+                await browserContext.close();
+            }
+        } );
+
+        it( "shows the category to an editor too, beside the form", { timeout: 60000 }, async ( context ) => {
+            if ( skip !== null ) {
+                context.skip( skip );
+                return;
+            }
+            const { context: browserContext, page } = await open( "editor" );
+            try {
+                const categories = await page.$$eval( "#ti-development-entries .ti-development-category", ( elements ) => elements.length );
+                assert.equal( categories, ( await versionOf( "CL008" ) ).entries.length );
+            } finally {
+                await browserContext.close();
+            }
+        } );
+
+        it( "an editor adds an entry and saves it, recorded under their key; the form is theirs alone", { timeout: 60000 }, async ( context ) => {
+            if ( skip !== null ) {
+                context.skip( skip );
+                return;
+            }
+            const before = ( await versionOf( "CL008" ) ).entries.length;
+            const { context: browserContext, page } = await open( "editor" );
+            try {
+                assert.equal( await page.$eval( "#ti-development-add-button", ( element ) => element.disabled ), true, "nothing to add yet" );
+                await page.selectOption( "#ti-development-add-category", "breaking" );
+                await page.fill( "#ti-development-add-bg", "Добавена от екрана промяна" );
+                await page.fill( "#ti-development-add-en", "A change added from the screen" );
+                await page.click( "#ti-development-add-button" );
+                assert.equal( await page.$$eval( "#ti-development-queued li", ( elements ) => elements.length ), 1, "queued, not saved yet" );
+                assert.equal( ( await versionOf( "CL008" ) ).entries.length, before, "nothing written by queueing" );
+                assert.equal( await page.inputValue( "#ti-development-add-en" ), "", "the form is clear for the next one" );
+                await page.click( "#ti-development-save" );
+                await said( page, "saved" );
+                const after = await versionOf( "CL008" );
+                const added = after.entries.find( ( entry ) => entry.textEn === "A change added from the screen" );
+                assert.ok( added, "the entry is there" );
+                assert.deepEqual( [ after.entries.length, added.category, added.textBg, added.origin ], [ before + 1, "breaking", "Добавена от екрана промяна", "editor" ] );
+                const log = await withDatabase( async ( db ) => db.all( "SELECT actor, edits FROM edit_log WHERE version_id = ? ORDER BY edit_no DESC", [ after.version ] ) );
+                assert.equal( log[ 0 ].actor, "local:editor" );
+                assert.ok( JSON.parse( log[ 0 ].edits ).changelog.some( ( one ) => one.add ) );
+                assert.equal( await page.$$eval( "#ti-development-queued li", ( elements ) => elements.length ), 0, "the queue is emptied by the save" );
+            } finally {
+                await browserContext.close();
+            }
+        } );
+
+        it( "moves focus to the version's title on Open, and to the list's heading on Back", { timeout: 60000 }, async ( context ) => {
+            if ( skip !== null ) {
+                context.skip( skip );
+                return;
+            }
+            const { context: browserContext, page } = await open( "editor" );
+            try {
+                const active = () => page.evaluate( () => document.activeElement && document.activeElement.id );
+                assert.equal( await active(), "ti-development-version-title", "after Open" );
+                await page.click( "#ti-development-back" );
+                await page.waitForSelector( "#ti-development-list" );
+                await page.waitForFunction( () => document.activeElement && document.activeElement.id === "ti-development-list-title", null, { timeout: 5000 } ).catch( () => {} );
+                assert.equal( await active(), "ti-development-list-title", "after Back" );
+            } finally {
+                await browserContext.close();
+            }
+        } );
+
+        it( "holds every control while a save is on its way, so that nothing typed is overwritten", { timeout: 60000 }, async ( context ) => {
+            if ( skip !== null ) {
+                context.skip( skip );
+                return;
+            }
+            const [ , second ] = ( await versionOf( "CL008" ) ).entries.slice( -2 );
+            const { context: browserContext, page } = await open( "editor" );
+            try {
+                let arrive = null;
+                let release = null;
+                const arrived = new Promise( ( resolve ) => {
+                    arrive = resolve;
+                } );
+                const released = new Promise( ( resolve ) => {
+                    release = resolve;
+                } );
+                await page.route( ( url ) => url.pathname === "/app/changelog-save", async ( route ) => {
+                    const response = await route.fetch();
+                    arrive();
+                    await released;
+                    await route.fulfill( { response: response } ).catch( () => {} );
+                } );
+                await page.fill( textarea( second, "en" ), "Typed before the save" );
+                await page.click( "#ti-development-save" );
+                await arrived;
+                const disabled = ( selector ) => page.$eval( selector, ( element ) => element.disabled );
+                for ( const selector of [ textarea( second, "en" ), textarea( second, "bg" ), `#ti-development-category-${ second.id }`, `#ti-development-dropped-${ second.id }`,
+                    "#ti-development-add-category", "#ti-development-add-bg", "#ti-development-add-en", "#ti-development-add-button" ] ) {
+                    assert.equal( await disabled( selector ), true, `${ selector } while saving` );
+                }
+                release();
+                await said( page, "saved" );
+                for ( const selector of [ textarea( second, "en" ), "#ti-development-add-bg" ] ) {
+                    assert.equal( await disabled( selector ), false, `${ selector } after` );
+                }
             } finally {
                 await browserContext.close();
             }
