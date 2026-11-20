@@ -85,6 +85,8 @@ module.exports.ANOMALY_TYPES = Object.freeze( {
     "duplicate-condition": { level: BLOCKING, text: "Condition {id} is defined twice (rows {firstRow} and {row}); the first is kept." },
     // Code lists and the index
     "duplicate-key": { level: BLOCKING, text: "Key {key} appears twice (rows {firstRow} and {row})." },
+    // A code list's CSV places a value by its header alone; one beyond the header's titles would otherwise be dropped.
+    "untitled-column": { level: BLOCKING, text: "Column {column} holds values (from row {row}) but has no title, so they cannot be read." },
     "skipped-rows": { level: WARNING, text: "{count} row(s) have no usable key — blank, a placeholder such as \"...\", or text with spaces — and are not imported: rows {rows}." },
     "non-canonical-version": { level: WARNING, text: "\"{value}\" is read as version {version}; the template writes \"v1.2.3\"." },
     "date-instead-of-version": { level: WARNING, text: "\"{value}\" is a date; this column holds a version such as v1.5.28." },

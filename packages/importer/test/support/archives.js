@@ -35,14 +35,19 @@ async function soundWorkbook( decorate = () => {} ) {
 }
 
 /**
- * A workbook whose central directory overstates one part's uncompressed size by a byte, its data intact: the zip
- * library refuses the part only when it is read.
+ * A workbook whose central directory lies about one part's uncompressed size, its data intact: the zip library refuses
+ * the part only when it is read. By default the size is overstated by a byte. `declared` sets it instead, and `content`
+ * replaces the part's content first, so that a part of megabytes can claim a few bytes, as a zip bomb's do (plan 9b).
  *
  * @param {string} part e.g. `docProps/app.xml`, which no reader needs.
+ * @param {{declared?: number, content?: string}} [options]
  * @returns {Promise<Buffer>}
  */
-async function withLyingSize( part ) {
+async function withLyingSize( part, options = {} ) {
     const zip = await JSZip.loadAsync( await soundWorkbook() );
+    if ( options.content !== undefined ) {
+        zip.file( part, options.content );
+    }
     const bytes = await zip.generateAsync( { type: "nodebuffer", compression: "DEFLATE" } );
     const name = Buffer.from( part );
     // A part's name appears twice, in its local header and then in its central directory record, 46 bytes in.
@@ -50,8 +55,30 @@ async function withLyingSize( part ) {
     if ( bytes.readUInt32LE( record ) !== CENTRAL_DIRECTORY_RECORD ) {
         throw new Error( `No central directory record for ${ part }.` );
     }
-    bytes.writeUInt32LE( bytes.readUInt32LE( record + 24 ) + 1, record + 24 );
+    bytes.writeUInt32LE( options.declared === undefined ? bytes.readUInt32LE( record + 24 ) + 1 : options.declared, record + 24 );
     return bytes;
+}
+
+/**
+ * The uncompressed sizes an archive's central directory declares, by part: what a reader that trusted them would count.
+ *
+ * @param {Buffer} bytes
+ * @returns {Map<string, number>}
+ */
+function declaredSizes( bytes ) {
+    // From the end-of-central-directory record, never by searching for a record's signature, which compressed data can hold.
+    const end = bytes.lastIndexOf( Buffer.from( [ 0x50, 0x4B, 0x05, 0x06 ] ) );
+    const sizes = new Map();
+    let at = bytes.readUInt32LE( end + 16 );
+    for ( let count = bytes.readUInt16LE( end + 10 ); count > 0; count-- ) {
+        if ( bytes.readUInt32LE( at ) !== CENTRAL_DIRECTORY_RECORD ) {
+            throw new Error( `No central directory record at ${ at }.` );
+        }
+        const nameLength = bytes.readUInt16LE( at + 28 );
+        sizes.set( bytes.toString( "utf8", at + 46, at + 46 + nameLength ), bytes.readUInt32LE( at + 24 ) );
+        at += 46 + nameLength + bytes.readUInt16LE( at + 30 ) + bytes.readUInt16LE( at + 32 );
+    }
+    return sizes;
 }
 
 /**
@@ -98,4 +125,4 @@ function withoutSharedStrings( sheets ) {
     return zip.generateAsync( { type: "nodebuffer", compression: "DEFLATE" } );
 }
 
-module.exports = { withLyingSize, withSignatureInMedia, withoutSharedStrings };
+module.exports = { declaredSizes, withLyingSize, withSignatureInMedia, withoutSharedStrings };
