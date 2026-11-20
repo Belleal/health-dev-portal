@@ -313,7 +313,6 @@
             "col-open": { "bg": "Действие", "en": "Action" },
             "open": { "bg": "Отвори", "en": "Open" },
             "no-versions": { "bg": "няма останали версии", "en": "no versions left" },
-            "development": { "bg": "в разработка", "en": "in development" },
             "round": { "bg": "Кръг", "en": "Round" },
             "submitted-by": { "bg": "подадено от", "en": "submitted by" },
             "awaiting": { "bg": "чака решение", "en": "awaiting a decision" },

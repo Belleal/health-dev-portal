@@ -1442,7 +1442,8 @@
             const versionsText = versionsTextOf( one.versions );
             const statusText = label( `studio.releases.status.${ one.status }`, String( one.status ) );
             const lastRound = roundText( one.round );
-            return { id: id, versionsText: versionsText, statusText: statusText, summaryText: String( one.summaryText || "" ), roundText: lastRound,
+            return { id: id, versionsText: versionsText, statusText: statusText, summaryText: String( one.summaryText || "" ),
+                summaryLanguage: one.summaryLanguage === "en" ? "en" : "bg", roundText: lastRound,
                 returnedToMe: one.returnedToMe === true, openId: `ti-releases-open-${ id }`,
                 // Named by its row, so that a list of buttons read apart from the table tells them apart (WCAG 2.4.6), and starting with the
                 // visible word (WCAG 2.5.3).

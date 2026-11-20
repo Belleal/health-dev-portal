@@ -135,10 +135,10 @@ const roundOf = ( session, round, names, language ) => {
  * @param {Object} db The portal's database.
  * @param {Object} session The requesting session.
  * @param {string} [language] The screen's language, for the specs' names, the times and `summaryText`; Bulgarian without one.
- * @returns {Promise<{releases: Array<{id: string, status: string, summary: {bg: (string|null), en: (string|null)}, summaryText: string, plannedOn: (string|null),
+ * @returns {Promise<{releases: Array<{id: string, status: string, summary: {bg: (string|null), en: (string|null)}, summaryText: string, summaryLanguage: string, plannedOn: (string|null),
  *     versions: Array<{id: string, spec: string, name: string, number: (string|null), stage: string}>, round: ({number: number, submittedBy: string, submittedAt: string,
  *     submittedAtText: string, decision: (string|null), comments: number}|null), returnedToMe: boolean}>}>} `returnedToMe` is a release returned whose last round
- *     the person submitted.
+ *     the person submitted; `summaryLanguage` is the language `summaryText` is in.
  * @throws {TiException} `E_SEC_UNAUTHORIZED_ACCESS` (403) unless the session is an editor's, a reader's or an approver's.
  * @public
  */
@@ -151,12 +151,16 @@ module.exports.releasesView = async ( db, session, language = "bg" ) => {
     const shown = listed.filter( ( release ) => canSeeRelease( session, release, { submittedBy: release.round && release.round.submittedBy } ) ).reverse();
     const mine = ( release ) => key !== "" && release.status === RELEASE_STATUS.RETURNED && release.round !== null && release.round.submittedBy === key;
     const other = lang === "bg" ? "en" : "bg";
+    // The summary in the screen's language, else in the one it has: a release from before both were required may have one only. Which it
+    // is goes with it, so that the screen marks it and a screen reader reads it in its own language (WCAG 3.1.2).
+    const summaryLanguage = ( summary ) => summary[ lang ] ? lang : ( summary[ other ] ? other : lang );
     return {
         releases: [ ...shown.filter( mine ), ...shown.filter( ( release ) => !mine( release ) ) ].map( ( release ) => ( {
             id: release.id,
             status: release.status,
             summary: release.summary,
-            summaryText: release.summary[ lang ] || release.summary[ other ] || "",
+            summaryText: release.summary[ summaryLanguage( release.summary ) ] || "",
+            summaryLanguage: summaryLanguage( release.summary ),
             plannedOn: release.plannedOn,
             versions: release.versions.map( ( one ) => ( { id: one.id, spec: one.spec, name: specName( one.spec, lang ), number: one.number, stage: one.stage } ) ),
             round: release.round === null ? null : { number: release.round.number, submittedBy: nameOf( names, release.round.submittedBy ), submittedAt: release.round.submittedAt,

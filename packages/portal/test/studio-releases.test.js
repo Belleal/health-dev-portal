@@ -32,7 +32,7 @@ const assert = require( "node:assert/strict" );
 const { IN_CI, SEEDED, startPortal } = require( "./support/server" );
 const { grant, signIn } = require( "./support/staff" );
 const { ACTORS, SUMMARY, developing, returned, returnedRelease, withPortalData } = require( "./support/rounds" );
-const { listReleases } = require( "@health-dev-portal/data/releases" );
+const { listReleases, submitRelease } = require( "@health-dev-portal/data/releases" );
 const { EVERY_SPEC, ROLE } = require( "@health-dev-portal/data/staff" );
 const catalogue = require( "../studio/labels.json" );
 
@@ -424,6 +424,17 @@ describe( "Submit, my releases, and the release screen's editor side", { skip: !
         await refusalOf( await view( "release?id=no-such-release", "reader" ), 404, "studio.refused.no-release", "no such release" );
         await refusalOf( await view( "release", "reader" ), 422, "studio.refused.no-release", "no release named" );
         await refusalOf( await view( `release?id=${ encodeURIComponent( "a\u0000b" ) }`, "reader" ), 422, "studio.refused.no-release", "a NUL in the ID" );
+    } );
+
+    // A release from before the summary was required in both languages shows the one it has, marked as that language, so that a screen
+    // reader reads it in its own (WCAG 3.1.2).
+    it( "shows a summary written in one language only in that language, and says which", async () => {
+        const release = await data( async ( db, store ) => submitRelease( db, { versions: [ await developing( db, store, "CL013" ) ], summary: { bg: null, en: "Only in English" },
+            actor: ACTORS.editor, now: new Date() } ) );
+        const listed = ( await releasesOf( "editor" ) ).find( ( one ) => one.id === release );
+        assert.deepEqual( [ listed.summaryText, listed.summaryLanguage ], [ "Only in English", "en" ] );
+        const both = ( await releasesOf( "editor" ) ).find( ( one ) => one.id === shared.twoSpecs );
+        assert.deepEqual( [ both.summaryText, both.summaryLanguage ], [ SUMMARY.bg, "bg" ], "the screen's language when the summary has it" );
     } );
 
     it( "the Releases entry stays lit on the list and on a release", async () => {

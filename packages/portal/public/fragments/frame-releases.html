@@ -42,7 +42,7 @@
                         <tr>
                             <th scope="row" x-text="one.versionsText"></th>
                             <td x-text="one.statusText"></td>
-                            <td x-text="one.summaryText"></td>
+                            <td x-bind:lang="one.summaryLanguage" x-text="one.summaryText"></td>
                             <td x-text="one.roundText"></td>
                             <td>
                                 <button type="button" class="ti-btn sm" x-bind:id="one.openId" x-bind:aria-label="one.openText" @click="open( one.id )" x-text-label="studio.releases.open">Open</button>
@@ -72,7 +72,7 @@
                         <tr>
                             <th scope="row" x-text="one.versionsText"></th>
                             <td x-text="one.statusText"></td>
-                            <td x-text="one.summaryText"></td>
+                            <td x-bind:lang="one.summaryLanguage" x-text="one.summaryText"></td>
                             <td x-text="one.roundText"></td>
                             <td>
                                 <button type="button" class="ti-btn sm" x-bind:id="one.openId" x-bind:aria-label="one.openText" @click="open( one.id )" x-text-label="studio.releases.open">Open</button>
