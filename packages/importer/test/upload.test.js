@@ -183,11 +183,12 @@ describe( "readUpload", { concurrency: true }, () => {
             { key: "1", description: { bg: "Мъж, възрастен", en: "Male" }, display: { bg: "Ред\nвтори ред", en: null }, values: [ "M" ], since: "1.5.0", validUntil: null },
             { key: "2", description: { bg: "Жена \"в кавички\"", en: "-female" }, display: { bg: null, en: null }, values: [ null ], since: null, validUntil: "1.5.33" }
         ];
-        const columns = [ { title: "NHIF Code", column: 6 } ];
+        // Column 9 in the list's sheet; the download writes it sixth all the same, so the read gives its title and no place.
+        const columns = [ { title: "NHIF Code", column: 9 } ];
         const csv = codeListCsv( { list: { id: "CL001", columns: columns, entries: entries } } );
         const read = await readUpload( Buffer.from( csv, "utf8" ), { spec: "CL001", kind: "code-list", fileName: "CL001.csv" } );
         assert.deepEqual( read.version.list.entries.map( ( entry ) => ( { ...entry, source: undefined } ) ), entries.map( ( entry ) => ( { ...entry, source: undefined } ) ) );
-        assert.deepEqual( [ read.version.list.columns, read.anomalies, read.readBlocking ], [ columns, [], false ] );
+        assert.deepEqual( [ read.version.list.columns.map( ( column ) => column.title ), read.anomalies, read.readBlocking ], [ [ "NHIF Code" ], [], false ] );
     } );
 
     it( "a missing sheet or header is a reading blocker", async () => {

@@ -41,8 +41,11 @@ module.exports.readCodeListCsv = readCodeListCsv;
  * @property {Object} version The importer's version object. A module's or the rules' is the importers' own. A code
  *     list's is `{ kind, spec, version: null, list }` whose `list` holds only what the file carries, every other field
  *     absent rather than `null`, so that it is taken from the development version, never cleared:
- *     - from CSV: `id` (the spec's), `columns`, `entries`, `source`, and `keyType`, derived from the keys;
- *     - from a one-sheet workbook: the same, with `notes`, and `name: { bg }` when the sheet has a title row.
+ *     - from CSV: `id` (the spec's), `columns` as `{ title }` alone, `entries`, `source`, and `keyType`, derived from the
+ *       keys. A column's position is not carried, since the download writes every list's columns in the same place;
+ *       the loader takes it from the development version, by title;
+ *     - from a one-sheet workbook: the same, with each column's position in its sheet (`{ title, column }`), `notes`,
+ *       and `name: { bg }` when the sheet has a title row.
  *     The list's status, `dynamic`, `visibility`, `remark` and English name are never in it: the nomenclatures' index
  *     sheet carries them, and no single-list file does.
  * @property {import( "@health-dev-portal/spec-model/definitions" ).Anomaly[]} anomalies The reader's and the importer's,

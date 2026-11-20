@@ -21,8 +21,9 @@
  * written here, to RFC 4180, rather than taken as a dependency (plan 9b: no new dependency).
  *
  * What the layout carries is read back exactly: every entry's key, texts, list-specific values and versions, and the
- * list-specific columns' titles in order. What it does not carry — the list's name, notes, status, flags and remark — is
- * not in the result at all, so a caller cannot mistake "not in the file" for "empty".
+ * list-specific columns' titles in order. What it does not carry — the list's name, notes, status, flags and remark, and
+ * where the list keeps each of its columns — is not in the result at all, so a caller cannot mistake "not in the file"
+ * for "empty".
  */
 
 const { createAnomaly } = require( "@health-dev-portal/spec-model/anomalies" );
@@ -126,8 +127,10 @@ const fieldValue = ( field ) => ( ESCAPED_FORMULA.test( field ) ? field.slice( 1
 
 const isBlank = ( fields ) => fields.every( ( field ) => field === "" );
 
-// Where each of the download's titles is, and the list's own columns: every other titled field, in order. A title the
-// layout needs and the header lacks blocks, since no entry could then be read whole.
+// Where each of the download's titles is, and the list's own columns: every other titled field, in order, with the
+// place it has in this file. That place is only for reading the file — taking each value, and pointing an anomaly at
+// its cell — and never reaches the list (see readCodeListCsv). A title the layout needs and the header lacks blocks,
+// since no entry could then be read whole.
 function readHeader( titles, spec, anomalies ) {
     const at = new Map();
     titles.forEach( ( title, index ) => {
@@ -178,7 +181,11 @@ const readVersion = ( text, source, anomalies ) => {
  * layout carries:
  *
  * - an empty field is `null`, and any other is its text, untrimmed except for the key;
- * - a list's column is numbered by its place in the file, which is where the download puts it, after the five texts;
+ * - a list's column is its title alone: `{ title }`, with no `column`. Its position is not carried, since the download
+ *   writes every list's columns straight after `display_en`, wherever the list keeps them (43 of the 183 lists of 1.5.33
+ *   keep them elsewhere). The loader takes each column's position from the development version, by title (plan 9b,
+ *   Task 4); a position read from the file would report every such column as changed after a round trip that changed
+ *   nothing. An anomaly still names the file's own cell;
  * - a field the download escaped with an apostrophe (one starting `=`, `+`, `-`, `@`, a tab or a carriage return) has
  *   the apostrophe taken off — so a value that itself starts with an apostrophe before one of those reads without it;
  * - a line break inside a field reads as LF, as a cell's does.
@@ -189,13 +196,13 @@ const readVersion = ( text, source, anomalies ) => {
  * (`missing-header-row`, `missing-column`) gives no entries, and a value in a column with no title is reported
  * (`untitled-column`). Rows are the records' numbers, the header being row 1, as a spreadsheet numbers them.
  *
- * The list's ID is the spec's: a CSV names no list. Its name, notes, status, flags, remark and key type are not set,
- * since the layout does not carry them.
+ * The list's ID is the spec's: a CSV names no list. Its name, notes, status, flags, remark and key type, and its
+ * columns' positions, are not set, since the layout does not carry them.
  *
  * @method
  * @param {string} text
  * @param {{spec: string}} options `spec` is the list's ID, e.g. `CL009`; the anomalies name it as their sheet.
- * @returns {{codeList: {id: string, columns: import( "@health-dev-portal/spec-model/definitions" ).CodeListColumn[],
+ * @returns {{codeList: {id: string, columns: Array<{title: string}>,
  *     entries: import( "@health-dev-portal/spec-model/definitions" ).CodeListEntry[], source: {sheet: string, row: number}},
  *     anomalies: import( "@health-dev-portal/spec-model/definitions" ).Anomaly[]}}
  * @throws {TypeError} When no spec is given.
@@ -221,7 +228,7 @@ module.exports.readCodeListCsv = ( text, options ) => {
     if ( !header ) {
         return { codeList: codeList, anomalies: anomalies };
     }
-    codeList.columns = header.columns;
+    codeList.columns = header.columns.map( ( column ) => ( { title: column.title } ) );
     const body = records.slice( 1 );
     untitledValues( body, titles, spec, anomalies );
 
@@ -263,7 +270,7 @@ module.exports.readCodeListCsv = ( text, options ) => {
             key: key,
             description: { bg: text( "description_bg" ), en: text( "description_en" ) },
             display: { bg: text( "display_bg" ), en: text( "display_en" ) },
-            values: codeList.columns.map( ( column ) => field( column.column - 1 ) || null ),
+            values: header.columns.map( ( column ) => field( column.column - 1 ) || null ),
             since: version( "since" ),
             validUntil: version( "valid_until" ),
             source: { sheet: spec, row: row }
@@ -277,7 +284,9 @@ module.exports.readCodeListCsv = ( text, options ) => {
             codeList.entries.push( entry );
         }
     } );
-    foldCodeColumns( { name: spec }, codeList.columns, codeList.entries, anomalies );
+    // The file's places, not the list's columns: foldCodeColumns uses a column's number only to point its warning at a
+    // cell, and the cell is the file's.
+    foldCodeColumns( { name: spec }, header.columns, codeList.entries, anomalies );
     if ( skipped.length ) {
         anomalies.push( createAnomaly( "skipped-rows", { sheet: spec, row: skipped[ 0 ] }, { count: skipped.length, rows: listRows( skipped ) } ) );
     }

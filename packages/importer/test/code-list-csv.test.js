@@ -51,6 +51,7 @@ const withoutSource = ( entries ) => entries.map( ( one ) => Object.fromEntries(
 const download = () => codeListCsv( { list: { ...LIST, entries: STORED } } );
 const read = ( text ) => readCodeListCsv( text, { spec: "CL009" } );
 const types = ( anomalies ) => anomalies.map( ( anomaly ) => anomaly.type );
+const titles = ( columns ) => columns.map( ( column ) => column.title );
 const csv = ( lines ) => lines.map( ( fields ) => fields.map( ( field ) => `"${ field.replaceAll( "\"", "\"\"" ) }"` ).join( "," ) ).join( "\r\n" ) + "\r\n";
 const HEADER = [ "key", "description_bg", "description_en", "display_bg", "display_en", "NHIF Code", "since", "valid_until" ];
 
@@ -62,14 +63,27 @@ describe( "readCodeListCsv", () => {
             [ "with LF line ends", text.replace( /\r\n/g, "\n" ) ] ] ) {
             const { codeList, anomalies } = read( input );
             assert.deepEqual( withoutSource( codeList.entries ), withoutSource( STORED ), variant );
-            assert.deepEqual( codeList.columns, LIST.columns, variant );
+            assert.deepEqual( titles( codeList.columns ), titles( LIST.columns ), variant );
             assert.deepEqual( anomalies, [], variant );
         }
     } );
 
-    it( "carries only what the layout carries: the list's ID is the spec's, and its name, notes and flags are not set", () => {
+    it( "reads back a list whose own columns stand elsewhere in its sheet, with the same entries and titles", () => {
+        // 43 of 1.5.33's 183 lists place their own columns away from 6, 7, …; the download writes them after display_en
+        // all the same, so where the CSV holds a column says nothing of where the list keeps it (task 3 review).
+        const list = { ...LIST, columns: [ { title: "NHIF Code", column: 8 }, { title: "Група", column: 11 } ],
+            entries: STORED.map( ( one, index ) => ( { ...one, values: [ one.values[ 0 ], index % 2 ? "Първа група" : null ] } ) ) };
+        const { codeList, anomalies } = read( codeListCsv( { list: list } ) );
+        assert.deepEqual( withoutSource( codeList.entries ), withoutSource( list.entries ) );
+        assert.deepEqual( titles( codeList.columns ), [ "NHIF Code", "Група" ] );
+        assert.deepEqual( anomalies, [] );
+    } );
+
+    it( "carries only what the layout carries: the list's ID is the spec's, and its name, notes, flags and column positions are not set", () => {
         const { codeList } = read( download() );
         assert.deepEqual( Object.keys( codeList ).sort(), [ "columns", "entries", "id", "source" ] );
+        // A column's place is the list's, and the loader takes it from the development version by title.
+        assert.deepEqual( codeList.columns, [ { title: "NHIF Code" }, { title: "ATC Code" } ] );
         assert.equal( codeList.id, "CL009" );
         assert.deepEqual( codeList.entries.map( ( one ) => one.source ), [ 2, 3, 4, 5 ].map( ( row ) => ( { sheet: "CL009", row: row } ) ) );
     } );
@@ -144,8 +158,11 @@ describe( "readCodeListCsv", () => {
         ] );
         // A repeated key names both rows, so the repeat is not dropped without a word.
         assert.deepEqual( anomalies.find( ( anomaly ) => anomaly.type === "duplicate-key" ).details, { key: "E003", firstRow: 2, row: 3 } );
-        // A code column folds as the sheet reader folds it.
+        // A code column folds as the sheet reader folds it, and its warning points at the file's own cell, column F, though
+        // the list's column carries no position.
         assert.deepEqual( codeList.entries[ 1 ].values, [ "A1" ] );
+        assert.deepEqual( anomalies.filter( ( anomaly ) => anomaly.type === "look-alike-letter" ).map( ( anomaly ) => [ anomaly.row, anomaly.column ] ),
+            [ [ 3, 1 ], [ 5, 1 ], [ 5, 6 ] ] );
     } );
 
     it( "needs the spec it reads for", () => {
