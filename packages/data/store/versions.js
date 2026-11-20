@@ -314,6 +314,8 @@ module.exports.loadApprovedContent = async ( db, versionId ) => {
  * @param {import( "@health-dev-portal/spec-model/definitions" ).Anomaly[]} anomalies
  * @param {{actor: string, now: Date}} [author] The person replacing it — the workbook route — whose write, like an edit,
  *     is refused under review and recorded (design record §7.4, §10.1); none for the portal's own writes.
+ * @param {string|Object} [recorded] What its edit log row holds: `"workbook"` for the workbook route as it was first recorded,
+ *     or `{ upload: { name, size, sha256 } }` for a file, which `lastUpload` reads back (plan 9b).
  * @returns {Promise<void>}
  * @throws {FrozenVersionError} When the version is frozen; nothing is written.
  * @throws {UnderReviewError} With an author, when the version is under review; nothing is written.
@@ -321,7 +323,7 @@ module.exports.loadApprovedContent = async ( db, versionId ) => {
  * @throws {Error} When other writes changed the version under every one of three attempts.
  * @public
  */
-module.exports.storeContent = async ( db, versionId, content, anomalies, author ) => {
+module.exports.storeContent = async ( db, versionId, content, anomalies, author, recorded = "workbook" ) => {
     for ( let attempt = 1; attempt <= ATTEMPTS; attempt += 1 ) {
         // Read before the rows, and checked again in the batch: a difference computed from rows read before another write
         // undid that write, or left an item under a parent it removed, and the version no longer loaded (final review, C2).
@@ -344,7 +346,7 @@ module.exports.storeContent = async ( db, versionId, content, anomalies, author 
                 ...module.exports.anomalyReplacement( versionId, module.exports.rowsAfter( stored, diff ), anomalies ),
                 { sql: "UPDATE versions SET content_hash = ?, next_item_no = ? WHERE id = ?",
                     params: [ content ? encodeContent( row.kind, content ).hash : null, nextAfter( row.next_item_no, diff ), versionId ] },
-                ...( author ? [ module.exports.editLogStatement( versionId, author, "workbook" ) ] : [] )
+                ...( author ? [ module.exports.editLogStatement( versionId, author, recorded ) ] : [] )
             ] );
             return;
         } catch ( error ) {
