@@ -1016,8 +1016,15 @@
                 return this.blocking.length === 0 && this.warnings.length === 0;
             },
 
-            isDirty() {
+            // Something to send: a row corrected, or an entry queued to add.
+            hasChanges() {
                 return this.entries.some( ( row ) => row.edited ) || this.additions.length > 0;
+            },
+
+            // Anything the person has put in and the screen would lose by leaving or being read again: what there is to send, and text typed in
+            // the add form but not yet added.
+            isDirty() {
+                return this.hasChanges() || !isBlank( this.addBg ) || !isBlank( this.addEn );
             },
 
             hasQueued() {
@@ -1050,16 +1057,28 @@
                     return;
                 }
                 this.additions.push( { id: `added-${ ++additionCounter }`, category: this.addCategory, categoryText: label( `studio.development.categories.${ this.addCategory }`, this.addCategory ),
-                    textBg: this.addBg, textEn: this.addEn } );
+                    textBg: this.addBg, textEn: this.addEn, removeId: `ti-development-remove-added-${ additionCounter }`,
+                    removeText: `${ label( "studio.development.remove-queued", "Remove" ) }: ${ label( `studio.development.categories.${ this.addCategory }`, this.addCategory ) } ${ ( isBlank( this.addBg ) ? this.addEn : this.addBg ).trim().slice( 0, 40 ) }` } );
                 this.addBg = "";
                 this.addEn = "";
+                // The button is disabled now the form is clear, and focus left on a disabled button falls to the page (WCAG 2.4.3): back to the
+                // first text field, to go on with the next one.
+                this.focusOn( "ti-development-add-bg" );
             },
 
+            // Takes one out of the queue, and puts focus on the next one's Remove, or the one before it, or the form's first field when none is left.
             removeQueued( id ) {
+                const at = this.additions.findIndex( ( one ) => one.id === id );
                 this.additions = this.additions.filter( ( one ) => one.id !== id );
+                const next = this.additions[ at ] || this.additions[ at - 1 ] || null;
+                this.focusOn( next === null ? "ti-development-add-category" : next.removeId );
             },
 
             cannotSave() {
+                return this.saving || !this.hasChanges();
+            },
+
+            cannotDiscard() {
                 return this.saving || !this.isDirty();
             },
 
@@ -1117,8 +1136,13 @@
                 const blocking = anomalies.filter( ( one ) => one.level === "blocking" );
                 const warnings = anomalies.filter( ( one ) => one.level !== "blocking" );
                 const more = ( count ) => count > ANOMALIES_SHOWN ? `${ label( "studio.upload.more", "More not shown:" ) } ${ count - ANOMALIES_SHOWN }` : "";
-                const blockers = list( data.blockers ).map( ( rule ) => label( `studio.development.blocker.${ rule }`, String( rule ) ) );
+                // This version's blockers, then another version's of its release, said apart and without naming it.
+                const blockers = [ ...list( data.blockers ).map( ( rule ) => label( `studio.development.blocker.${ rule }`, String( rule ) ) ),
+                    ...list( data.elsewhere ).map( ( rule ) => label( `studio.development.blocker-elsewhere.${ rule }`, String( rule ) ) ) ];
                 const release = ( data.release && typeof data.release === "object" ) ? data.release : null;
+                // The add form keeps what was typed in it across a read of the same version, as after a save: a text started and not yet added is
+                // not the save's to throw away. Another version is another form.
+                const sameVersion = this.version === String( data.version || "" );
                 this.version = String( data.version || "" );
                 this.categories = list( data.categories ).map( String );
                 this.editable = data.editable === true;
@@ -1139,9 +1163,13 @@
                 this.entries = list( data.entries ).map( ( entry ) => rowOf( entry, this.categories ) );
                 // A version read afresh has nothing queued: a save has just written what was.
                 this.additions = [];
-                this.addBg = "";
-                this.addEn = "";
-                this.addCategory = this.categories.length > 0 ? this.categories[ 0 ] : "";
+                if ( !sameVersion ) {
+                    this.addBg = "";
+                    this.addEn = "";
+                    this.addCategory = this.categories.length > 0 ? this.categories[ 0 ] : "";
+                } else if ( !this.categories.includes( this.addCategory ) ) {
+                    this.addCategory = this.categories.length > 0 ? this.categories[ 0 ] : "";
+                }
                 this.refreshAddOptions();
             },
 

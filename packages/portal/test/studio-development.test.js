@@ -307,6 +307,13 @@ describe( "The Development screen and the changelog's save", { skip: !SEEDED && 
             [ "a revision that is huge", { version: version, corrections: [ { entry: entry.id, revision: 1e300, textEn: "x" } ] } ],
             [ "a revision that is zero", { version: version, corrections: [ { entry: entry.id, revision: 0, textEn: "x" } ] } ],
             [ "a revision that is negative", { version: version, corrections: [ { entry: entry.id, revision: -1, textEn: "x" } ] } ],
+            // PostgreSQL's text cannot hold U+0000 (SQLSTATE 22021): a crafted body with one is refused here, not met there as a 500.
+            [ "a NUL in the Bulgarian text", { version: version, corrections: [ { entry: entry.id, revision: entry.revision, textBg: "a\u0000b" } ] } ],
+            [ "a NUL in the English text", { version: version, corrections: [ { entry: entry.id, revision: entry.revision, textEn: "\u0000" } ] } ],
+            [ "a NUL in an entry's ID", { version: version, corrections: [ { entry: "a\u0000b", revision: 1, textEn: "x" } ] } ],
+            [ "a NUL in an added text", { version: version, corrections: [ { add: { category: "breaking", textBg: "a\u0000b", textEn: "y" } } ] } ],
+            [ "a NUL in an added target", { version: version, corrections: [ { add: { category: "breaking", textBg: "x", textEn: "y", target: "a\u0000b" } } ] } ],
+            [ "a NUL in an added identity", { version: version, corrections: [ { add: { category: "breaking", textBg: "x", textEn: "y", identity: "a\u0000b" } } ] } ],
             [ "an addition beside an entry", { version: version, corrections: [ { ...good, add: { category: "breaking", textBg: "x", textEn: "y" } } ] } ]
         ];
         for ( const [ name, body ] of malformed ) {
@@ -361,6 +368,40 @@ describe( "The Development screen and the changelog's save", { skip: !SEEDED && 
         const reviewing = await versionOf( "CL008" );
         assert.deepEqual( [ reviewing.canSubmit, reviewing.editable ], [ false, false ] );
         await withDatabase( ( db ) => db.run( "UPDATE releases SET status = 'returned' WHERE id = ?", [ release ] ) );
+    } );
+
+    // The round of a returned release holds every version in it: a version says its own blockers, and the others' apart, without
+    // naming a spec the person may not see.
+    it( "a version in a returned release names its own blockers, and another version's apart", async () => {
+        const mine = await versionId( "CL008" );
+        const theirs = await versionId( "CL009" );
+        const release = ( await versionOf( "CL008" ) ).release.id;
+        await withDatabase( async ( db ) => {
+            await db.run( "UPDATE versions SET release_id = ? WHERE id = ?", [ release, theirs ] );
+            await db.run( "INSERT INTO anomalies ( version_id, anomaly_no, item_no, type, level, message, sheet, row_number, column_number, details ) VALUES ( ?, 9003, NULL, 'synthetic', 'blocking', 'A synthetic blocking anomaly', NULL, NULL, NULL, '{}' )", [ theirs ] );
+        } );
+        try {
+            const clean = await versionOf( "CL008" );
+            const blocked = await versionOf( "CL009" );
+            assert.deepEqual( [ clean.canSubmit, clean.blockers, clean.elsewhere ], [ false, [], [ "blocking" ] ], "CL008 has no anomaly of its own: the blocker is another version's" );
+            assert.deepEqual( [ blocked.canSubmit, blocked.blockers, blocked.elsewhere ], [ false, [ "blocking" ], [] ], "CL009's own" );
+            assert.equal( clean.anomalies.length === 0 || clean.anomalies.every( ( anomaly ) => anomaly.level !== "blocking" ), true );
+            // A conflict of CL008's own, beside CL009's blocking anomaly.
+            await withDatabase( ( db ) => db.run( "INSERT INTO conflicts ( id, version_id, item_key, created_at ) VALUES ( 'synthetic-two', ?, 'synthetic', ? )", [ mine, new Date().toISOString() ] ) );
+            const both = await versionOf( "CL008" );
+            assert.deepEqual( [ both.blockers, both.elsewhere ], [ [ "conflict" ], [ "blocking" ] ] );
+            assert.deepEqual( [ ( await versionOf( "CL009" ) ).blockers, ( await versionOf( "CL009" ) ).elsewhere ], [ [ "blocking" ], [ "conflict" ] ] );
+            // The limited editor of CL009 reads CL009's, and is told of CL008's only as "another version's", with no spec named.
+            const limited = await versionOf( "CL009", "editor-cl009" );
+            assert.deepEqual( [ limited.blockers, limited.elsewhere ], [ [ "blocking" ], [ "conflict" ] ] );
+            assert.equal( JSON.stringify( limited ).includes( "CL008" ), false, "no other spec is named to a person who may not see it" );
+        } finally {
+            await withDatabase( async ( db ) => {
+                await db.run( "DELETE FROM conflicts WHERE id = 'synthetic-two'" );
+                await db.run( "DELETE FROM anomalies WHERE version_id = ?", [ theirs ] );
+                await db.run( "UPDATE versions SET release_id = NULL WHERE id = ?", [ theirs ] );
+            } );
+        }
     } );
 
     // Last: it leaves CL009's development version under review.
@@ -607,6 +648,72 @@ describe( "The Development screen and the changelog's save", { skip: !SEEDED && 
                 for ( const selector of [ textarea( second, "en" ), "#ti-development-add-bg" ] ) {
                     assert.equal( await disabled( selector ), false, `${ selector } after` );
                 }
+            } finally {
+                await browserContext.close();
+            }
+        } );
+
+        it( "keeps text typed in the add form but not yet added through a save, and does not let Back leave without asking", { timeout: 60000 }, async ( context ) => {
+            if ( skip !== null ) {
+                context.skip( skip );
+                return;
+            }
+            const [ , second ] = ( await versionOf( "CL008" ) ).entries.slice( -2 );
+            const { context: browserContext, page } = await open( "editor" );
+            try {
+                await page.fill( "#ti-development-add-bg", "Започнат, но недобавен текст" );
+                await page.fill( "#ti-development-add-en", "A started text, not added" );
+                // Only text in the form, nothing to save: Back asks first, and Save has nothing to send.
+                assert.equal( await page.$eval( "#ti-development-save", ( element ) => element.disabled ), true, "no correction to save" );
+                await page.click( "#ti-development-back" );
+                await said( page, "Save or discard" );
+                assert.ok( await page.$( "#ti-development-version" ), "still on the version" );
+                // A correction saved beside it: the text in the form is still there afterwards.
+                await page.fill( textarea( second, "en" ), "Saved beside a started text" );
+                await page.click( "#ti-development-save" );
+                await said( page, "saved" );
+                assert.equal( await page.inputValue( "#ti-development-add-bg" ), "Започнат, но недобавен текст", "the Bulgarian text is kept" );
+                assert.equal( await page.inputValue( "#ti-development-add-en" ), "A started text, not added", "the English text is kept" );
+                // Discarding clears it.
+                await page.click( "#ti-development-discard" );
+                assert.equal( await page.inputValue( "#ti-development-add-en" ), "" );
+            } finally {
+                await browserContext.close();
+            }
+        } );
+
+        it( "keeps focus in the add form after Add and after Remove, and names each Remove button by its row", { timeout: 60000 }, async ( context ) => {
+            if ( skip !== null ) {
+                context.skip( skip );
+                return;
+            }
+            const { context: browserContext, page } = await open( "editor" );
+            try {
+                const active = () => page.evaluate( () => document.activeElement && document.activeElement.id );
+                // Focus is moved once the screen has drawn, a moment after the click: waited for, and then asserted either way.
+                const focused = async ( id, message ) => {
+                    await page.waitForFunction( ( wanted ) => document.activeElement && document.activeElement.id === wanted, id, { timeout: 3000 } ).catch( () => {} );
+                    assert.equal( await active(), id, message );
+                };
+                const queue = async ( bg ) => {
+                    await page.fill( "#ti-development-add-bg", bg );
+                    await page.click( "#ti-development-add-button" );
+                };
+                await queue( "Първа опашка" );
+                await focused( "ti-development-add-bg", "after Add, in the form's first text field" );
+                await queue( "Втора опашка" );
+                await queue( "Трета опашка" );
+                const names = await page.$$eval( "#ti-development-queued button", ( elements ) => elements.map( ( element ) => element.getAttribute( "aria-label" ) ) );
+                assert.equal( names.length, 3 );
+                assert.equal( new Set( names ).size, 3, `each Remove has a name of its own: ${ names.join( " | " ) }` );
+                assert.ok( names.every( ( name ) => name.startsWith( "Remove" ) ), "the visible word is in the name (WCAG 2.5.3)" );
+                const ids = await page.$$eval( "#ti-development-queued button", ( elements ) => elements.map( ( element ) => element.id ) );
+                await page.click( `#${ ids[ 0 ] }` );
+                await focused( ids[ 1 ], "after Remove, on the next one's Remove" );
+                await page.click( `#${ ids[ 2 ] }` );
+                await focused( ids[ 1 ], "the last gone: on the one before" );
+                await page.click( `#${ ids[ 1 ] }` );
+                await focused( "ti-development-add-category", "none left: the form's first field" );
             } finally {
                 await browserContext.close();
             }

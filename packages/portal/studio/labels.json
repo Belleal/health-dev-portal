@@ -234,6 +234,10 @@
                 "open": { "bg": "изданието вече е за преглед", "en": "its release is under review already" },
                 "nothing": { "bg": "в изданието няма нищо ново", "en": "nothing in its release is new" }
             },
+            "blocker-elsewhere": {
+                "blocking": { "bg": "има блокираща аномалия в друга версия от изданието", "en": "another version in its release has a blocking anomaly" },
+                "conflict": { "bg": "има неразрешен конфликт в друга версия от изданието", "en": "another version in its release has an open conflict" }
+            },
             "anomalies": { "bg": "Аномалии", "en": "Anomalies" },
             "changelog": { "bg": "Списък с промени", "en": "Changelog" },
             "changelog-empty": { "bg": "Списъкът с промени е празен.", "en": "The changelog is empty." },

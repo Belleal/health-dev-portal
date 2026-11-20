@@ -37,7 +37,10 @@ const { formatSofia } = require( "#studio/sofia-time" );
 
 const CATEGORIES = Object.freeze( Object.values( CHANGE_CATEGORY ) );
 const isObject = ( value ) => value !== null && typeof value === "object" && !Array.isArray( value );
-const isText = ( value ) => value === null || typeof value === "string";
+// PostgreSQL's text cannot hold U+0000 (SQLSTATE 22021): a string with one is no value the studio may write, and meets a 422 here, where the
+// database would answer a 500. SQLite takes it, which is why only a test of the body can pin it on both.
+const isClean = ( value ) => typeof value === "string" && !value.includes( "\u0000" );
+const isText = ( value ) => value === null || isClean( value );
 // The largest value of the revision column on PostgreSQL (int4). A revision beyond it is no revision of any entry, and the database
 // would refuse the save's guard with an error of its own, a 500, where SQLite answers it as stale: refused here, the same on both.
 const MAX_REVISION = 2147483647;
@@ -61,6 +64,8 @@ const entryOf = ( entry ) => ( {
     flagged: entry.flagged,
     missing: [ ...( isBlank( entry.text_bg ) ? [ "bg" ] : [] ), ...( isBlank( entry.text_en ) ? [ "en" ] : [] ) ]
 } );
+
+const rulesOf = ( refusals ) => [ ...new Set( refusals.map( ( refusal ) => refusal.rule ) ) ];
 
 // Whether a version is with the approver: its changelog is what the approver reviews, so it is not corrected meanwhile.
 const underReview = ( release ) => release !== null && release.status === RELEASE_STATUS.REVIEW;
@@ -113,9 +118,10 @@ module.exports.developmentView = async ( db, session, language = "bg" ) => {
  * @param {string} spec The spec whose development version is wanted.
  * @param {string} [language] The screen's language, for the spec's name; Bulgarian without one.
  * @returns {Promise<{version: string, spec: string, name: string, kind: string, release: ({id: string, status: string}|null), editable: boolean,
- *     categories: string[], anomalies: Object[], entries: Object[], conflicts: number, canSubmit: boolean, blockers: string[]}>} `editable` is
+ *     categories: string[], anomalies: Object[], entries: Object[], conflicts: number, canSubmit: boolean, blockers: string[], elsewhere: string[]}>} `editable` is
  *     whether this person may correct it now: an editor of the spec, and the version not under review. `blockers` names the
- *     rules (`released`, `blocking`, `conflict`, `open`, `nothing`) that keep it from being submitted, none when `canSubmit`.
+ *     rules (`released`, `blocking`, `conflict`, `open`, `nothing`) that keep it from being submitted, and `elsewhere` those that keep another
+ *     version of its returned release out (`blocking`, `conflict`); both are none when `canSubmit`.
  * @throws {TiException} `E_SEC_UNAUTHORIZED_ACCESS` (403) for a person who reads no development version, or not this spec's;
  *     `E_WEB_INVALID_REQUEST_BODY` 422 with no spec, and 404 with `studio.refused.no-version` when the spec has no development version.
  * @public
@@ -152,7 +158,11 @@ module.exports.developmentVersionView = async ( db, session, spec, language = "b
         entries: entries.map( entryOf ),
         conflicts: conflicts.length,
         canSubmit: refusals.length === 0,
-        blockers: [ ...new Set( refusals.map( ( refusal ) => refusal.rule ) ) ]
+        // What keeps this version out, and, apart, what keeps another version of its release out: the round of a returned release holds
+        // every version in it, so a reason names the version it is about. Another version's is told by its rule alone, never by its spec,
+        // which this person may not be allowed to see.
+        blockers: rulesOf( refusals.filter( ( refusal ) => refusal.version === null || refusal.version === found.version ) ),
+        elsewhere: rulesOf( refusals.filter( ( refusal ) => refusal.version !== null && refusal.version !== found.version ) )
     };
 };
 
@@ -173,13 +183,13 @@ const correctionOf = ( correction ) => {
         if ( !CATEGORIES.includes( add.category ) ) {
             throw refuse( "studio.refused.change-category" );
         }
-        if ( ![ add.textBg, add.textEn ].every( ( text ) => text === undefined || isText( text ) ) || ![ add.target, add.identity ].every( ( one ) => one === undefined || typeof one === "string" ) ) {
+        if ( ![ add.textBg, add.textEn ].every( ( text ) => text === undefined || isText( text ) ) || ![ add.target, add.identity ].every( ( one ) => one === undefined || isClean( one ) ) ) {
             throw refuse( "studio.refused.bad-correction" );
         }
         return { add: Object.fromEntries( Object.entries( add ).filter( ( [ , value ] ) => value !== undefined ) ) };
     }
     const fields = [ "category", "textBg", "textEn", "dropped" ];
-    if ( keys.some( ( key ) => ![ "entry", "revision", ...fields ].includes( key ) ) || typeof correction.entry !== "string" || correction.entry === "" || !isRevision( correction.revision ) ) {
+    if ( keys.some( ( key ) => ![ "entry", "revision", ...fields ].includes( key ) ) || !isClean( correction.entry ) || correction.entry === "" || !isRevision( correction.revision ) ) {
         throw refuse( "studio.refused.bad-correction" );
     }
     if ( correction.category !== undefined && !CATEGORIES.includes( correction.category ) ) {

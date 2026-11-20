@@ -115,6 +115,24 @@ eachDatabase( "Releases", ( db ) => {
         await assert.rejects( resubmissionRefusals( db(), "no-such-release" ), RangeError );
     } );
 
+    // The round of a returned release holds every version in it, so a reason names the version it is about: the studio shows a version
+    // only its own, and the others' apart, which a rule name alone would blur.
+    it( "names the version each reason is about, in a returned release of two specs", async () => {
+        const mine = await developing( "e-two-mine", "module", cleanModule( "e-two-mine", null ) );
+        const theirs = await developing( "e-two-theirs", "module", cleanModule( "e-two-theirs", null ) );
+        const release = await submitRelease( db(), { versions: [ mine, theirs ], summary: SUMMARY, actor: ACTOR, now: NOW } );
+        await db().run( "UPDATE releases SET status = 'returned' WHERE id = ?", [ release ] );
+        assert.deepEqual( await resubmissionRefusals( db(), release ), [] );
+        await db().run( "INSERT INTO anomalies ( version_id, anomaly_no, item_no, type, level, message, sheet, row_number, column_number, details ) VALUES ( ?, 9001, NULL, 'synthetic', 'blocking', 'A synthetic blocking anomaly', NULL, NULL, NULL, '{}' )", [ theirs ] );
+        await db().run( "INSERT INTO conflicts ( id, version_id, item_key, created_at ) VALUES ( 'c-two', ?, 'element:P001:contents/lrn#1', ? )", [ mine, NOW.toISOString() ] );
+        const reasons = ( await resubmissionRefusals( db(), release ) ).map( ( reason ) => [ reason.version, reason.rule ] );
+        assert.deepEqual( reasons, [ [ mine, "conflict" ], [ theirs, "blocking" ] ], "each reason names its own version" );
+        assert.deepEqual( await submitRound( db(), release, { actor: ACTOR, now: NOW } ).then( () => null, ( error ) => error.reasons.map( ( reason ) => [ reason.version, reason.rule ] ) ), reasons,
+            "and the round is refused with the same" );
+        // Out of the queues the later tests read.
+        await db().run( "UPDATE releases SET status = 'abandoned' WHERE id = ?", [ release ] );
+    } );
+
     // Two submissions at once both find the version free; under its lock only one may take it.
     it( "gives a version to one of two submissions made at once, and refuses the other", async () => {
         const free = await developing( "e-contested", "module", cleanModule( "e-contested", null ) );

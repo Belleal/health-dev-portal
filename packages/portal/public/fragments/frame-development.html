@@ -215,7 +215,7 @@
                                             <strong x-text="one.categoryText"></strong>
                                             <span lang="bg" x-text="one.textBg"></span>
                                             <span lang="en" x-text="one.textEn"></span>
-                                            <button type="button" class="ti-btn sm" x-bind:disabled="isSaving()" @click="removeQueued( one.id )" x-text-label="studio.development.remove-queued">Remove</button>
+                                            <button type="button" class="ti-btn sm" x-bind:id="one.removeId" x-bind:aria-label="one.removeText" x-bind:disabled="isSaving()" @click="removeQueued( one.id )" x-text-label="studio.development.remove-queued">Remove</button>
                                         </li>
                                     </template>
                                 </ul>
@@ -226,7 +226,7 @@
                 <template x-if="isEditable()">
                     <div>
                         <button type="button" id="ti-development-save" class="ti-btn primary" x-bind:disabled="cannotSave()" @click="save()" x-text-label="studio.development.save">Save corrections</button>
-                        <button type="button" id="ti-development-discard" class="ti-btn" x-bind:disabled="cannotSave()" @click="discard()" x-text-label="studio.development.discard">Discard corrections</button>
+                        <button type="button" id="ti-development-discard" class="ti-btn" x-bind:disabled="cannotDiscard()" @click="discard()" x-text-label="studio.development.discard">Discard corrections</button>
                     </div>
                 </template>
             </section>
