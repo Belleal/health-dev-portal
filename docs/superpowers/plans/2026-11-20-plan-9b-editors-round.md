@@ -370,6 +370,57 @@ screen, review and promotion.
 
 ---
 
+### Task 4b: A large list loads without holding the server
+
+Added on 2026-11-20 by the controller's ruling after Task 4's measurement. Loading CL011 (39,005 entries) holds the
+event loop for the whole call on SQLite:
+- 5.3 s into an existing development version, unchanged;
+- 7.3 s with 800 differences;
+- 14.9 s when it starts the development version;
+- peak RSS 1.1–1.2 GB.
+
+About 5 s of a load is the existing `storeContent` and `recheckVersion`, which already run on every edit of a version.
+So an edit of CL011 by any route holds the public site's process too.
+
+**Files:**
+- Modify: whichever of `packages/data/store/versions.js`, `store/editing.js`, `store/changelog.js`,
+  `store/development.js`, `packages/importer/importer/check-content.js` and `packages/spec-model/model/*` the profile
+  points to.
+- Create: `scripts/measure-large-list.js`. It is a measurement script, not a test: it prints the numbers, asserts none,
+  and runs on a copy of the seed.
+
+**Interfaces:**
+- Consumes and produces: none new. Every data-layer function keeps its signature and its behaviour, and the whole data
+  suite stays green unchanged.
+
+- [ ] **Step 1: Profile.** Use `node --cpu-prof` plus a heap measurement on a copy of the portal seed. Cover three
+  paths:
+  - `loadUpload` of CL011 into an existing development version, unchanged and with 800 differences;
+  - the start-development path;
+  - one `applyEdits` of one CL011 entry.
+
+  Name the functions that take the time and the memory, and say whether each one is linear or worse in the number of
+  items.
+- [ ] **Step 2: Fix the hotspots at their root.** The target, for an upload of CL011 into an existing development
+  version on SQLite:
+  - no synchronous stretch longer than 2 s;
+  - peak RSS under 600 MB;
+  - the start-development path under 4 s;
+  - one `applyEdits` on CL011 under 500 ms.
+
+  Keep every write's atomicity and every guard.
+- [ ] **Step 3: Pin the shape, not the clock.** Add a test that fails if a fixed hotspot comes back. For example, count
+  the calls or queries per item, or compare the work for 10,000 items against 20,000 and require it to stay
+  proportional. A timing threshold in a test would be flaky.
+- [ ] **Step 4: Measure again.** Run `scripts/measure-large-list.js` and put the before-and-after table in the commit
+  body.
+  - If the target cannot be met by fixing the code, stop. Report what is left and why. The controller brings Boris the
+    option of loading in a worker thread with its own connection before Task 6.
+- [ ] **Step 5: Run the data, importer, spec-model and portal suites** (PostgreSQL included) and lint.
+- [ ] **Step 6: Commit** `perf(data): a large list loads and edits without holding the server (HEL-48)`.
+
+---
+
 ### Task 5: The studio knows an editor's rights, and says why it refuses
 
 **Files:**
