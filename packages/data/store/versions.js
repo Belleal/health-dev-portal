@@ -63,6 +63,7 @@ class UnderReviewError extends Error {
 module.exports.UnderReviewError = UnderReviewError;
 
 const ITEM_COLUMNS = [ "version_id", "item_no", "kind", "identity", "parent_no", "position_no", "data", "hash" ];
+const ROW_COLUMNS = [ ...ITEM_COLUMNS, "revision" ];
 const ANOMALY_COLUMNS = [ "version_id", "anomaly_no", "item_no", "type", "level", "message", "sheet", "row_number", "column_number", "details" ];
 const STAGE_COLUMNS = [ "version_id", "stage", "entered_on" ];
 const SELECT = "SELECT v.id, v.spec_id, s.kind, v.number, v.stage, v.frozen, v.release_id, v.base_id, v.content_hash FROM versions v JOIN specs s ON s.id = v.spec_id";
@@ -125,8 +126,17 @@ const contentStatements = ( versionId, kind, content, anomalies ) => {
     };
 };
 
+// A changed row is written back by an upsert, many rows to a statement, as the subset writes upserts (design record §3.2).
+// One UPDATE a row sent CL011's upload 39,006 statements, and on PostgreSQL each is a round trip inside the transaction
+// that holds the version's lock: 47 to 55 s of a 50 to 58 s upload against a local server (plan 9b, Task 4c). Every row
+// written so is one the write read, under that lock and the stale check, so the conflict is always met and nothing is
+// inserted; the kind it carries is the row's own, which the update leaves as it is.
+const CHANGED = " ON CONFLICT ( version_id, item_no ) DO UPDATE SET identity = excluded.identity, parent_no = excluded.parent_no, "
+    + "position_no = excluded.position_no, data = excluded.data, hash = excluded.hash, revision = excluded.revision";
+
 /**
- * The statements that make a version's stored rows hold the result of `diffRows`: deletes, updates and moves, inserts.
+ * The statements that make a version's stored rows hold the result of `diffRows`: deletes, then updates and moves written
+ * back many rows to a statement, then inserts.
  *
  * @method
  * @param {string} versionId
@@ -141,12 +151,10 @@ module.exports.rowStatements = ( versionId, diff ) => {
         statements.push( { sql: `DELETE FROM items WHERE version_id = ? AND item_no IN ( ${ chunk.map( () => "?" ).join( ", " ) } )`,
             params: [ versionId, ...chunk.map( ( row ) => row.item_no ) ] } );
     }
-    for ( const row of [ ...diff.updates, ...diff.moves ] ) {
-        statements.push( { sql: "UPDATE items SET identity = ?, parent_no = ?, position_no = ?, data = ?, hash = ?, revision = ? WHERE version_id = ? AND item_no = ?",
-            params: [ row.identity, row.parent_no, row.position_no, row.data, row.hash, row.revision, versionId, row.item_no ] } );
-    }
-    statements.push( ...insertStatements( "items", [ ...ITEM_COLUMNS, "revision" ], diff.inserts.map( ( row ) => [ versionId, row.item_no, row.kind, row.identity,
-        row.parent_no, row.position_no, row.data, row.hash, row.revision ] ) ) );
+    const values = ( row ) => [ versionId, row.item_no, row.kind, row.identity, row.parent_no, row.position_no, row.data, row.hash, row.revision ];
+    statements.push( ...insertStatements( "items", ROW_COLUMNS, [ ...diff.updates, ...diff.moves ].map( values ) )
+        .map( ( statement ) => ( { sql: `${ statement.sql }${ CHANGED }`, params: statement.params } ) ) );
+    statements.push( ...insertStatements( "items", ROW_COLUMNS, diff.inserts.map( values ) ) );
     return statements;
 };
 
