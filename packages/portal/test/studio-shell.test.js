@@ -41,11 +41,12 @@ describe( "The studio's shell", { skip: !SEEDED && "build the seed first: npm ru
     before( async () => {
         portal = await startPortal();
         // The framework's own roles for the configuration's admin; the others hold what the database grants.
-        for ( const username of [ "admin", "editor", "nobody" ] ) {
+        for ( const username of [ "admin", "editor", "editor-cl009", "nobody" ] ) {
             await signIn( portal.url, username );
         }
         await grant( portal.database, "admin", [ { role: "admin", spec: "*" } ] );
         await grant( portal.database, "editor", [ { role: "editor", spec: "*" } ] );
+        await grant( portal.database, "editor-cl009", [ { role: "editor", spec: "CL009" } ] );
     } );
     after( async () => {
         if ( portal ) {
@@ -109,6 +110,16 @@ describe( "The studio's shell", { skip: !SEEDED && "build the seed first: npm ru
         const anonymous = await fetch( `${ portal.url }/app/config`, { headers: { accept: "application/json" } } );
         assert.equal( anonymous.status, 200 );
         assert.equal( ( await anonymous.json() ).data.studio.admin, false );
+    } );
+
+    it( "the config marks an editor, limited or not, and only an editor", async () => {
+        assert.equal( ( await view( "config", "editor" ) ).studio.editor, true );
+        assert.equal( ( await view( "config", "editor-cl009" ) ).studio.editor, true );
+        // An admin is not an editor: the studio's roles are separate, and an editor's screens need studio:editor.
+        assert.equal( ( await view( "config", "admin" ) ).studio.editor, false );
+        assert.equal( ( await view( "config", "config-admin" ) ).studio.editor, false );
+        const anonymous = await fetch( `${ portal.url }/app/config`, { headers: { accept: "application/json" } } );
+        assert.equal( ( await anonymous.json() ).data.studio.editor, false );
     } );
 
     it( "still refuses a view it does not own", async () => {

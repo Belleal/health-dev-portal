@@ -29,7 +29,7 @@ const TiWebAppManager = require( "@ti-engine/web-framework/web-application" );
 const context = require( "#studio/context" );
 const { announceWindow, changeStatus, environmentView, withdrawWindow } = require( "#studio/environment" );
 const { changeGrants, peopleView } = require( "#studio/people" );
-const { ADMIN_ROLES, SESSION_ROLE, STAFF_ROLES, isStudioAdmin } = require( "#studio/roles" );
+const { ADMIN_ROLES, SESSION_ROLE, STAFF_ROLES, isEditor, isStudioAdmin } = require( "#studio/roles" );
 const { saveSettings, settingsView } = require( "#studio/settings" );
 
 // The sidebar entry each screen lights.
@@ -127,7 +127,8 @@ class StudioManager extends TiWebAppManager {
         const answer = await super.processDataRequest( session, view, options );
         // `/app/config` is unprotected, so `session.user` may be absent: nobody is then an admin.
         // `sidebarNavMapping` is the sidebar's screen-to-entry table, which keeps the entry lit after a reload.
-        return view === "config" ? { ...answer, studio: { admin: isStudioAdmin( roles ) }, sidebarNavMapping: SIDEBAR_ENTRY } : answer;
+        // `editor` shows an editor's entries; the screens and services behind them check `studio:editor` themselves.
+        return view === "config" ? { ...answer, studio: { admin: isStudioAdmin( roles ), editor: isEditor( roles ) }, sidebarNavMapping: SIDEBAR_ENTRY } : answer;
     }
 
     /**

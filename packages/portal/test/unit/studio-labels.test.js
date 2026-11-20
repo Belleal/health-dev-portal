@@ -85,7 +85,7 @@ describe( "The studio's labels", () => {
         const keys = new Set( leavesOf( catalogue ).map( ( [ key ] ) => key ) );
         const directory = path.join( __dirname, "..", "..", "studio" );
         const raised = fs.readdirSync( directory ).filter( ( name ) => name.endsWith( ".js" ) )
-            .flatMap( ( name ) => [ ...fs.readFileSync( path.join( directory, name ), "utf8" ).matchAll( /"(studio\.refused\.[\w-]+)"/g ) ].map( ( match ) => match[ 1 ] ) );
+            .flatMap( ( name ) => [ ...fs.readFileSync( path.join( directory, name ), "utf8" ).matchAll( /"(studio\.refused\.[\w.-]+)"/g ) ].map( ( match ) => match[ 1 ] ) );
         assert.ok( raised.length >= 10, "the sweep found the refusals" );
         for ( const key of new Set( raised ) ) {
             assert.ok( keys.has( key ), key );

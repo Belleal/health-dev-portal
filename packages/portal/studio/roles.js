@@ -102,3 +102,131 @@ module.exports.requireStudioAdmin = ( session ) => {
         throw exceptions.raise( exceptions.exceptionCode.E_SEC_UNAUTHORIZED_ACCESS, null, exceptions.httpCode.C_403 );
     }
 };
+
+const rolesOf = ( session ) => ( session && session.user && session.user.roles ) || [];
+const forbidden = () => exceptions.raise( exceptions.exceptionCode.E_SEC_UNAUTHORIZED_ACCESS, null, exceptions.httpCode.C_403 );
+
+/**
+ * Whether a session's roles make it an editor.
+ *
+ * @method
+ * @param {string[]} roles The session user's roles.
+ * @returns {boolean}
+ * @public
+ */
+module.exports.isEditor = ( roles ) => roles.includes( SESSION_ROLE.editor );
+
+/**
+ * The specs a session may edit. `session.studio.editorSpecs` is only read for someone who holds `studio:editor`: a failed
+ * refresh clears the roles and leaves the specs at their last value, and a limit read without the role would grant
+ * what the role no longer does.
+ *
+ * @method
+ * @param {Object} session
+ * @returns {string[]|null} `null` for every spec, the named specs for a limited editor, and `[]` for anyone who is not an
+ *     editor, or whose specs were never read.
+ * @public
+ */
+module.exports.editorSpecsOf = ( session ) => {
+    if ( !module.exports.isEditor( rolesOf( session ) ) || !session.studio ) {
+        return [];
+    }
+    const specs = session.studio.editorSpecs;
+    return ( specs === null || Array.isArray( specs ) ) ? specs : [];
+};
+
+/**
+ * Refuses anyone who is not an editor. Like `requireStudioAdmin`, every JSON view and service of an editor's screen
+ * calls it itself: a fragment's `roles` gate only the HTML.
+ *
+ * @method
+ * @param {Object} session
+ * @returns {void}
+ * @throws {TiException} `E_SEC_UNAUTHORIZED_ACCESS` (403) unless the session is an editor's.
+ * @public
+ */
+module.exports.requireEditor = ( session ) => {
+    if ( !module.exports.isEditor( rolesOf( session ) ) ) {
+        throw forbidden();
+    }
+};
+
+// Whether an editor, who is one, may act on a spec; the caller has checked the role.
+const editsSpec = ( session, spec ) => {
+    const specs = module.exports.editorSpecsOf( session );
+    return specs === null || specs.includes( spec );
+};
+
+/**
+ * Refuses anyone who is not an editor of this spec: an editor of every spec, or one limited to it.
+ *
+ * @method
+ * @param {Object} session
+ * @param {string} spec The spec's ID.
+ * @returns {void}
+ * @throws {TiException} `E_SEC_UNAUTHORIZED_ACCESS` (403).
+ * @public
+ */
+module.exports.requireSpecOf = ( session, spec ) => {
+    module.exports.requireEditor( session );
+    if ( !editsSpec( session, spec ) ) {
+        throw forbidden();
+    }
+};
+
+/**
+ * Refuses a limited editor for a release that holds a version of a spec outside their limit: a submission moves every
+ * version of the release at once, so being the editor of one of them is not being the editor of the release. A release
+ * with no version is refused for a limited editor, since nothing shows it to be theirs.
+ *
+ * @method
+ * @param {Object} session
+ * @param {{versions: Array<{spec: string}>}} release As `loadRelease` returns it.
+ * @returns {void}
+ * @throws {TiException} `E_SEC_UNAUTHORIZED_ACCESS` (403).
+ * @public
+ */
+module.exports.requireReleaseOf = ( session, release ) => {
+    module.exports.requireEditor( session );
+    const specs = module.exports.editorSpecsOf( session );
+    if ( specs !== null && ( release.versions.length === 0 || !release.versions.every( ( version ) => specs.includes( version.spec ) ) ) ) {
+        throw forbidden();
+    }
+};
+
+// A reader, an approver and an editor of every spec read all of it; only a limited editor reads less.
+const readsAll = ( session ) => {
+    const roles = rolesOf( session );
+    return roles.includes( SESSION_ROLE.reader ) || roles.includes( SESSION_ROLE.approver )
+        || ( module.exports.isEditor( roles ) && module.exports.editorSpecsOf( session ) === null );
+};
+
+/**
+ * Whether a session may see a release: a reader, an approver or an editor of every spec sees every one; a limited editor
+ * sees one only when every spec in it is theirs, as a release is submitted whole.
+ *
+ * @method
+ * @param {Object} session
+ * @param {{versions: Array<{spec: string}>}} release As `loadRelease` or `listReleases` returns it.
+ * @returns {boolean}
+ * @public
+ */
+module.exports.canSeeRelease = ( session, release ) => {
+    if ( readsAll( session ) ) {
+        return true;
+    }
+    const specs = module.exports.editorSpecsOf( session );
+    return specs !== null && release.versions.length > 0 && release.versions.every( ( version ) => specs.includes( version.spec ) );
+};
+
+/**
+ * Whether a session may see a spec's development: a reader, an approver or an editor of every spec sees every one; a
+ * limited editor sees theirs.
+ *
+ * @method
+ * @param {Object} session
+ * @param {string} spec The spec's ID.
+ * @returns {boolean}
+ * @public
+ */
+module.exports.canSeeSpec = ( session, spec ) => readsAll( session ) || ( module.exports.isEditor( rolesOf( session ) ) && editsSpec( session, spec ) );
