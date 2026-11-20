@@ -269,35 +269,56 @@ describe( "The upload route", { skip: !SEEDED && "build the seed first: npm run 
         const arrived = [];
         const onRequest = ( { request } ) => request.url.startsWith( "/app/upload/" ) && arrived.push( request.url );
         diagnostics.subscribe( "http.server.request.start", onRequest );
+        // Each held upload notes when it is answered, so that whether it had been by a later moment is read from a flag. A
+        // race against a settled promise cannot tell: the answer's own `then` settles a job later, so it lost even for an
+        // upload answered long before (review of fix round 1, measured).
         const held = [ 0, 1 ].map( () => {
             let controller = null;
+            let finished = false;
             const body = new ReadableStream( { start( opened ) {
                 controller = opened;
                 opened.enqueue( csv.subarray( 0, 64 ) );
             } } );
-            return { finish: () => {
-                controller.enqueue( csv.subarray( 64 ) );
-                controller.close();
-            }, response: upload( "CL009", "check", editor, body ) };
+            const one = {
+                answered: false,
+                // Once only, so that the `finally` below may always call it.
+                finish: () => {
+                    if ( !finished ) {
+                        finished = true;
+                        controller.enqueue( csv.subarray( 64 ) );
+                        controller.close();
+                    }
+                },
+                response: upload( "CL009", "check", editor, body )
+            };
+            one.response.then( () => {
+                one.answered = true;
+            }, () => {
+                one.answered = true;
+            } );
+            return one;
         } );
         try {
-            for ( let wait = 0; arrived.length < held.length && wait < 100; wait++ ) {
-                await new Promise( ( resolve ) => setTimeout( resolve, 50 ) );
+            try {
+                for ( let wait = 0; arrived.length < held.length && wait < 100; wait++ ) {
+                    await new Promise( ( resolve ) => setTimeout( resolve, 50 ) );
+                }
+                assert.equal( arrived.length, held.length, "both held uploads reached the server" );
+                await new Promise( ( resolve ) => setTimeout( resolve, 500 ) );
+            } finally {
+                diagnostics.unsubscribe( "http.server.request.start", onRequest );
             }
-            assert.equal( arrived.length, held.length, "both held uploads reached the server" );
-            await new Promise( ( resolve ) => setTimeout( resolve, 500 ) );
+            const before = await snapshot();
+            // A check, not a load: were it let through after all, it would write nothing into the portal the other tests share.
+            await assertRefused( await upload( "CL009", "check", editor, csv ), 503, "studio.refused.upload.busy", "a third, while two are read" );
+            assert.equal( await snapshot(), before, "nothing changed" );
+            assert.deepEqual( held.map( ( one ) => one.answered ), [ false, false ], "the held uploads are still being read" );
         } finally {
-            diagnostics.unsubscribe( "http.server.request.start", onRequest );
-        }
-        const before = await snapshot();
-        await assertRefused( await upload( "CL009", "load", editor, csv ), 503, "studio.refused.upload.busy", "a third, while two are read" );
-        assert.equal( await snapshot(), before, "nothing changed" );
-        const settled = Symbol( "pending" );
-        for ( const one of held ) {
-            assert.equal( await Promise.race( [ one.response.then( () => "answered" ), Promise.resolve( settled ) ] ), settled, "the held uploads are still being read" );
-        }
-        for ( const one of held ) {
-            one.finish();
+            // Whatever failed above, the held bodies are finished and their places given back. Left open, they held both places
+            // until the request timeout, and every upload test after this one was refused 503.
+            for ( const one of held ) {
+                one.finish();
+            }
         }
         for ( const one of held ) {
             assert.equal( ( await dataOf( await one.response, "a held upload, finished" ) ).step, "check" );

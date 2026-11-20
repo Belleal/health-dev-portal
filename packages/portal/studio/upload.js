@@ -176,34 +176,43 @@ module.exports.readBody = ( request, maxBytes ) => new Promise( ( resolve, rejec
     }
     const chunks = [];
     let length = 0;
-    const onData = ( chunk ) => {
-        length += chunk.length;
-        if ( length > maxBytes ) {
-            // Still flowing with no listener, the stream drops the rest as it comes. Not paused: a stream once read is not
-            // drained by Node when the answer is sent, so a paused one would hold the client until the request timeout.
-            request.off( "data", onData );
-            chunks.length = 0;
-            reject( tooLarge() );
-            return;
+    // Every listener this attaches is taken off again as it settles, whatever the outcome. The request lives on through the
+    // check or the load, and a listener left on it kept its closure, `resolve` with it, and through `resolve` the settled
+    // promise and its body: a 32 MiB body was still reachable after gc while a load ran (review of fix round 1, measured).
+    const listeners = {
+        data: ( chunk ) => {
+            length += chunk.length;
+            if ( length > maxBytes ) {
+                // Still flowing with no listener, the stream drops the rest as it comes. Not paused: a stream once read is not
+                // drained by Node when the answer is sent, so a paused one would hold the client until the request timeout.
+                settle( () => reject( tooLarge() ) );
+                return;
+            }
+            chunks.push( chunk );
+        },
+        end: () => {
+            const body = Buffer.concat( chunks, length );
+            settle( () => resolve( body ) );
+        },
+        error: () => settle( () => reject( gone() ) ),
+        // A stream closed before it was complete is gone too, whether or not it said so by an error: settled either way, the
+        // upload gives its place back.
+        close: () => {
+            if ( !request.complete ) {
+                settle( () => reject( gone() ) );
+            }
         }
-        chunks.push( chunk );
     };
-    request.on( "data", onData );
-    request.once( "end", () => {
-        // Joined, the chunks are let go: the listener keeps its closure, and with it the array, for as long as the request
-        // lives, which is the whole of a 10-17 s load.
-        const body = Buffer.concat( chunks, length );
-        chunks.length = 0;
-        resolve( body );
-    } );
-    request.once( "error", () => reject( gone() ) );
-    // A stream closed before it was complete is gone too, whether or not it said so by an error: settled either way, the
-    // upload gives its place back. After `end` the stream is complete, and this does nothing.
-    request.once( "close", () => {
-        if ( !request.complete ) {
-            reject( gone() );
+    const settle = ( outcome ) => {
+        for ( const [ event, listener ] of Object.entries( listeners ) ) {
+            request.off( event, listener );
         }
-    } );
+        chunks.length = 0;
+        outcome();
+    };
+    for ( const [ event, listener ] of Object.entries( listeners ) ) {
+        request.on( event, listener );
+    }
 } );
 
 // The anomalies as the data layer gives them, each with no more than the screen shows.
