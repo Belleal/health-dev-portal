@@ -52,6 +52,8 @@
                 "nomenclatures": { "bg": "Цялата работна книга с номенклатури не се качва: качете файла на всеки списък в неговата спецификация.", "en": "The whole nomenclatures workbook is not uploaded: upload each list's file into its own spec." },
                 "blocked": { "bg": "Файлът не може да се прочете докрай; нищо не е записано.", "en": "The file could not be read whole; nothing was written." }
             },
+            "development-exists": { "bg": "Спецификацията вече има версия в разработка: друг качи файл преди вас. Заредете отново.", "en": "The spec already has a development version: someone else uploaded first. Reload it." },
+            "development-no-source": { "bg": "Спецификацията няма версия със съдържание, от която да се започне разработка.", "en": "The spec has no version with content to start development from." },
             "release-empty": { "bg": "Изданието съдържа поне една версия.", "en": "A release holds at least one version." },
             "release-abandoned": { "bg": "Изданието е изоставено.", "en": "The release was abandoned." },
             "release-reached-production": { "bg": "Изданието е стигнало до продукция и не се изоставя.", "en": "The release has reached production and is not abandoned." },

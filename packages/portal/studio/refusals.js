@@ -51,6 +51,9 @@ module.exports.UPLOAD_SPEC_REASONS = Object.freeze( [ "unknown", "kind", "nomenc
 // a `TypeError` is mostly a caller's mistake (a body of the wrong shape), and one not listed is returned as it is, so that
 // a programming bug stays a 500 and is never shown to a person as a refusal they could mend.
 const STORE_REASONS = Object.freeze( [
+    // Two first uploads into one spec race: the one that loses is told so by name, not as a 500.
+    [ /^The spec .+ already has a development version\./, "studio.refused.development-exists" ],
+    [ /^The spec .+ has no version with content to start from\./, "studio.refused.development-no-source" ],
     [ /^A release holds one version or more\./, "studio.refused.release-empty" ],
     [ /^Release .+ (was abandoned|was abandoned already)\.$/, "studio.refused.release-abandoned" ],
     [ /^Release .+ has reached production, and is not abandoned\./, "studio.refused.release-reached-production" ],

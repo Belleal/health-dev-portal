@@ -72,6 +72,8 @@ describe( "The studio's refusals", () => {
 
     it( "names the lifecycle's own sentences, whichever of TypeError and RangeError raises them", () => {
         const table = [
+            [ TypeError, "The spec CL009 already has a development version.", "studio.refused.development-exists" ],
+            [ RangeError, "The spec CL009 has no version with content to start from.", "studio.refused.development-no-source" ],
             [ TypeError, "A release holds one version or more.", "studio.refused.release-empty" ],
             [ TypeError, "Release r1 was abandoned.", "studio.refused.release-abandoned" ],
             [ TypeError, "Release r1 was abandoned already.", "studio.refused.release-abandoned" ],
