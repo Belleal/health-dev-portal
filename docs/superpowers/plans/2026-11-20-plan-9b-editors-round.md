@@ -421,6 +421,65 @@ So an edit of CL011 by any route holds the public site's process too.
 
 ---
 
+### Task 4c: A large list's writes reach PostgreSQL in few round trips
+
+Added on 2026-11-20 by Boris's decision after Task 4b, which measured SQLite only. No deployment runs SQLite (record
+§10.4): the development deployment uses D1 through the SQL gateway, and the launch deployment uses PostgreSQL.
+
+On PostgreSQL, the driver's `batch` sends each statement as its own round trip inside one transaction
+(`packages/data/db/postgres-driver.js`, `batch`). So a CL011 load sends about 39,006 single-row UPDATEs one at a time,
+while holding the version's lock. Starting a development version inserts 39,012 rows twelve to a statement.
+
+Boris's decisions (2026-11-20):
+- Keep Task 4b's fixes, including the SQLite driver's turn of the event loop before each call.
+- Measure the same paths on PostgreSQL. If the writes are slow there, send them as multi-row statements.
+- About 1 s to save one entry of the largest list is accepted. Going under 0.5 s needs per-item editing or a revision
+  counter, a schema change: HEL-52, not this plan.
+- No worker thread.
+
+**Files:**
+- Modify: `scripts/measure-large-list.js`. It gains a database target: the seed copied into a fresh PostgreSQL database
+  through `copyDatabase` (`hdp-copy`), with the URL taken from the environment and never printed.
+- Modify: whichever of `packages/data/store/versions.js` (the statement builders) and
+  `packages/data/db/postgres-driver.js` the measurement points to.
+- Test: `packages/data/test/large-list.test.js`.
+
+**Interfaces:**
+- Consumes and produces: none new. Every data-layer function keeps its signature and its behaviour.
+- The same SQL runs on SQLite, PostgreSQL and D1. A multi-row statement stays inside the SQL subset (record §3.2) and
+  under the bound-parameter limit in `packages/data/db/database.js`, as the twelve-row INSERT already does.
+
+- [ ] **Step 1: Measure on PostgreSQL.** Measure Task 4b's paths against the local test container:
+  - `loadUpload` into an existing development version, unchanged and with 800 differences;
+  - `startDevelopment`;
+  - `loadUpload` that starts the development version;
+  - one `applyEdits`;
+  - `checkUpload`.
+
+  For each path, report:
+  - total time, longest stretch and peak RSS;
+  - the number of statements and round trips;
+  - the time inside the write transaction.
+
+  Report the measured time per round trip. Compute, labelled as an estimate, what the same round trips cost at 0.5 ms
+  and 1 ms of added network latency. A local container is a floor, not a data centre.
+- [ ] **Step 2: Decide from the numbers.** If round trips are most of a write transaction's time, or a load's
+  transaction exceeds 2 s locally, send the writes as multi-row statements. Then measure again on both databases.
+  - If the multi-row form costs SQLite more than it saves PostgreSQL, say so with the numbers. Task 4b measured a
+    multi-row upsert at 1,169 ms against 983 ms single-row on SQLite.
+  - If the numbers show no change is needed, change no data-layer code and commit the script and the numbers.
+- [ ] **Step 3: Pin the shape.** In `large-list.test.js`, on both databases, assert the number of statements a load of
+  n entries sends. It must stay proportional to n divided by the rows per statement, not to n. A timing threshold
+  would be flaky.
+- [ ] **Step 4: Same results.** The results must be identical on both databases, old against new, as in Task 4b:
+  return values, items with revisions and hashes, content hashes, anomalies, changelog and edit log.
+- [ ] **Step 5: Run the data, importer, spec-model and portal suites** (PostgreSQL included) and lint.
+- [ ] **Step 6: Commit** `perf(data): a large list's writes reach PostgreSQL in few round trips (HEL-48)`, with the
+  before-and-after table in the body. If no data-layer change was needed, commit
+  `test(data): measure a large list on PostgreSQL (HEL-48)` instead.
+
+---
+
 ### Task 5: The studio knows an editor's rights, and says why it refuses
 
 **Files:**
