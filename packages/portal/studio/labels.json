@@ -54,7 +54,8 @@
                 "blocked": { "bg": "Файлът не може да се прочете докрай; нищо не е записано.", "en": "The file could not be read whole; nothing was written." },
                 "name": { "bg": "Името на файла липсва, не може да се прочете или е по-дълго от 255 знака.", "en": "The file's name is missing, cannot be read, or is longer than 255 characters." },
                 "step": { "bg": "Заявката не казва дали файлът да се провери, или да се зареди.", "en": "The request does not say whether the file is to be checked or loaded." },
-                "type": { "bg": "Файлът не е изпратен като двоични данни (application/octet-stream).", "en": "The file was not sent as raw bytes (application/octet-stream)." }
+                "type": { "bg": "Файлът не е изпратен като двоични данни (application/octet-stream).", "en": "The file was not sent as raw bytes (application/octet-stream)." },
+                "busy": { "bg": "Друго качване се обработва; опитайте отново след малко.", "en": "Another upload is being processed; try again shortly." }
             },
             "development-exists": { "bg": "Спецификацията вече има версия в разработка: друг качи файл преди вас. Заредете отново.", "en": "The spec already has a development version: someone else uploaded first. Reload it." },
             "development-no-source": { "bg": "Спецификацията няма версия със съдържание, от която да се започне разработка.", "en": "The spec has no version with content to start development from." },

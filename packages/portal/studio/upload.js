@@ -52,36 +52,49 @@ const notInAName = ( letter ) => letter.codePointAt( 0 ) < 0x20 || letter.codePo
 // The longest delay setTimeout keeps; readUpload refuses a longer one, and here it is refused at start instead.
 const LONGEST_TIMEOUT = 2147483647;
 
+// The importer's limits, and how many uploads the portal reads at once (plan 9b, Task 6, fix round 1). Each upload holds
+// its file, up to `maxBytes`, and reads it in a worker of up to `maxMemoryMb`: about half a gigabyte for CL011, in the
+// process that serves the public site. Two leave room for one editor's check while another's load runs.
+const DEFAULTS = Object.freeze( { ...DEFAULT_LIMITS, concurrent: 2 } );
+
 /**
- * The limits uploads are read under: the importer's measured `DEFAULT_LIMITS`, each one the service configuration's
- * `upload` names replaced. Checked once, as the portal starts, so a mistyped limit stops the start rather than failing
- * every upload with a 500 when the importer refuses it.
+ * The limits uploads are read under: the importer's measured `DEFAULT_LIMITS`, and `concurrent`, how many uploads are
+ * read, checked or loaded at once, 2 by default; each one the service configuration's `upload` names replaced. Checked
+ * once, as the portal starts, so a mistyped limit stops the start rather than failing every upload with a 500 when the
+ * importer refuses it.
  *
  * @method
  * @param {Object} [configured] The service configuration's `upload`, if any.
- * @returns {Readonly<import( "@health-dev-portal/importer/upload" ).UploadLimits>}
- * @throws {TypeError} For a name that is not a limit, which would otherwise leave the default in force unnoticed, and
- *     for a value that is not a positive number, or a time longer than setTimeout keeps.
+ * @returns {Readonly<import( "@health-dev-portal/importer/upload" ).UploadLimits & {concurrent: number}>}
+ * @throws {TypeError} For a name that is not a limit, which would otherwise leave the default in force unnoticed; for a
+ *     value that is not a positive number, or for `concurrent` a positive whole number; or a time longer than setTimeout
+ *     keeps.
  * @public
  */
 module.exports.uploadLimits = ( configured = {} ) => {
     const given = configured === null || configured === undefined ? {} : configured;
     for ( const name of Object.keys( given ) ) {
-        if ( !Object.hasOwn( DEFAULT_LIMITS, name ) ) {
-            throw new TypeError( `"${ name }" is not an upload limit: ${ Object.keys( DEFAULT_LIMITS ).join( ", " ) } are.` );
+        if ( !Object.hasOwn( DEFAULTS, name ) ) {
+            throw new TypeError( `"${ name }" is not an upload limit: ${ Object.keys( DEFAULTS ).join( ", " ) } are.` );
         }
     }
-    const limits = { ...DEFAULT_LIMITS, ...given };
+    const limits = { ...DEFAULTS, ...given };
     for ( const [ name, value ] of Object.entries( limits ) ) {
         if ( typeof value !== "number" || !Number.isFinite( value ) || value <= 0 ) {
             throw new TypeError( `The upload limit ${ name } must be a positive number, not ${ JSON.stringify( value ) }.` );
         }
+    }
+    if ( !Number.isInteger( limits.concurrent ) ) {
+        throw new TypeError( `The upload limit concurrent must be a whole number, not ${ limits.concurrent }.` );
     }
     if ( limits.timeoutMs > LONGEST_TIMEOUT ) {
         throw new TypeError( `The upload limit timeoutMs must be at most ${ LONGEST_TIMEOUT } ms.` );
     }
     return Object.freeze( limits );
 };
+
+// The importer's own limits, without the portal's: what `readUpload` is given.
+const readingLimits = ( limits ) => Object.fromEntries( Object.keys( DEFAULT_LIMITS ).map( ( name ) => [ name, limits[ name ] ] ) );
 
 // The step, as the query gives it: a string, one of the two. Repeated (`?step=check&step=load`) it is an array, and refused.
 const stepOf = ( query ) => {
@@ -124,15 +137,23 @@ const kindOf = async ( db, spec ) => {
 
 const tooLarge = () => refuse( "studio.refused.upload.size", exceptions.httpCode.C_413 );
 
+// Refuses a request, its body unread, and drops the body as it comes: flowing with no listener, the stream discards it,
+// so a client still sending is answered rather than reset (measured in Step 1). Node would drop an unread body itself once
+// the answer is sent; resumed here, it starts at once.
+const refuseUnread = ( request, refusal ) => {
+    request.resume();
+    return refusal;
+};
+
 /**
- * Reads a request's body, at most `maxBytes` of it. A body whose `Content-Length` says it is longer is refused before a
- * byte is read; a streamed one, which says no length, is counted as it arrives and refused once past the limit (Node
+ * Reads a request's body, at most `maxBytes` of it; a body whose `Content-Length` says it is longer is refused before
+ * this, by `upload`. A streamed one, which says no length, is counted as it arrives and refused once past the limit (Node
  * frames a body by its stated length, so no other body can pass it). Past the limit nothing more is kept, but the rest is
  * still read and dropped, so that a client still sending is answered the 413. Measured in Step 1: with the connection
  * closed or the socket destroyed, fetch, node:http and Chromium were reset instead for any body over a few hundred
  * kilobytes, and with a stream that had been read and was then paused, Chromium, which sends the whole body before it
  * reads an answer, waited for the server's request timeout (180 s). The drain is bounded by that timeout, as it is for
- * every request the framework refuses before reading its body.
+ * every request the framework refuses before reading its body. The chunks are let go once joined.
  *
  * @method
  * @param {Object} request The Express request, its body unread.
@@ -141,13 +162,16 @@ const tooLarge = () => refuse( "studio.refused.upload.size", exceptions.httpCode
  * @throws {TiException} 413 `studio.refused.upload.size`; 400 when the client goes away before the body is whole.
  * @public
  */
-module.exports.readBody =( request, maxBytes ) => new Promise( ( resolve, reject ) => {
-    const declared = Number( request.get( "content-length" ) );
-    if ( Number.isFinite( declared ) && declared > maxBytes ) {
-        // Flowing with no listener, the body is dropped as it comes. Node would drop an unread body itself once the answer
-        // is sent; resumed here, it starts now rather than after the answer.
-        request.resume();
-        reject( tooLarge() );
+module.exports.readBody = ( request, maxBytes ) => new Promise( ( resolve, reject ) => {
+    // The client went away before the file was whole: no fault of the server's, so a 400 nobody receives, which the
+    // framework logs as one. Passed on as it was, the stream's error was a 500, logged as an error with its stack for every
+    // upload abandoned halfway.
+    const gone = () => exceptions.raise( exceptions.exceptionCode.E_WEB_INVALID_REQUEST_BODY, null, exceptions.httpCode.C_400 );
+    // Gone already, while the route was still looking up the spec: an aborted stream emits nothing to a listener attached
+    // after it was aborted, neither `error` nor `end` (measured on Node 26.3.1), so the upload waited for its file for good
+    // and kept its place at the gate.
+    if ( request.destroyed || request.readableAborted ) {
+        reject( gone() );
         return;
     }
     const chunks = [];
@@ -165,20 +189,65 @@ module.exports.readBody =( request, maxBytes ) => new Promise( ( resolve, reject
         chunks.push( chunk );
     };
     request.on( "data", onData );
-    request.once( "end", () => resolve( Buffer.concat( chunks, length ) ) );
-    // The client went away before the file was whole: no fault of the server's, so a 400 nobody receives, which the
-    // framework logs as one. Passed on as it is, the stream's error was a 500, logged as an error with its stack for every
-    // upload abandoned halfway.
-    request.once( "error", () => reject( exceptions.raise( exceptions.exceptionCode.E_WEB_INVALID_REQUEST_BODY, null, exceptions.httpCode.C_400 ) ) );
+    request.once( "end", () => {
+        // Joined, the chunks are let go: the listener keeps its closure, and with it the array, for as long as the request
+        // lives, which is the whole of a 10-17 s load.
+        const body = Buffer.concat( chunks, length );
+        chunks.length = 0;
+        resolve( body );
+    } );
+    request.once( "error", () => reject( gone() ) );
+    // A stream closed before it was complete is gone too, whether or not it said so by an error: settled either way, the
+    // upload gives its place back. After `end` the stream is complete, and this does nothing.
+    request.once( "close", () => {
+        if ( !request.complete ) {
+            reject( gone() );
+        }
+    } );
 } );
 
 // The anomalies as the data layer gives them, each with no more than the screen shows.
 const anomaliesOf = ( anomalies ) => anomalies.map( ( anomaly ) => ( { type: anomaly.type, level: anomaly.level, message: anomaly.message, sheet: anomaly.sheet,
     row: anomaly.row, column: anomaly.column } ) );
 
+// Reads the body and hands it to the importer, which copies it for its worker before it returns. The bytes live only in
+// this call, so they are let go once the importer has them rather than held through a check or a load: one copy of a
+// 35 MiB file less for every upload under way. The file's record is taken from them first, for a load.
+const startReading = async ( request, limits, { spec, step, name, kind } ) => {
+    const bytes = await module.exports.readBody( request, limits.maxBytes );
+    const file = step === "load" ? { name: name, size: bytes.length, sha256: createHash( "sha256" ).update( bytes ).digest( "hex" ) } : null;
+    // No blueprint catalogue: the data layer's content check binds a module's groups to it (checkUpload, loadTargets), so a
+    // read that bound them as well would only report the same anomalies twice, and read the catalogue on every upload.
+    return { file: file, reading: readUpload( bytes, { spec: spec, kind: kind, fileName: name, limits: readingLimits( limits ) } ) };
+};
+
+// Reads the file, then checks or loads it: what an upload does once the gate has let it in.
+const readAndApply = async ( request, limits, upload ) => {
+    const db = context.instance.db;
+    const store = context.instance.store;
+    const { spec, step } = upload;
+    const { file, reading } = await startReading( request, limits, upload );
+    const read = await reading;
+    if ( read.readBlocking ) {
+        // The data layer refuses it too; refused here, the answer carries the anomalies that say why, which the screen
+        // lists, since the file can be mended only by someone who knows what to mend (record §5.3).
+        throw refuse( "studio.refused.upload.blocked", exceptions.httpCode.C_422, { anomalies: anomaliesOf( read.anomalies ) } );
+    }
+    if ( step === "check" ) {
+        const checked = await checkUpload( db, store, spec, read );
+        return { step: step, spec: spec, changes: checked.changes, anomalies: anomaliesOf( checked.anomalies ), written: false };
+    }
+    const loaded = await loadUpload( db, store, spec, read, { actor: request.session.studio.key, now: new Date(), file: file } );
+    // No count of the changes: the check before it showed them, and counting again compares the whole list once more
+    // (0.6-1.1 s for CL011 in Task 4) on top of the load itself.
+    return { step: step, spec: spec, changes: null, anomalies: anomaliesOf( loaded.anomalies ), written: true };
+};
+
 // One upload, from the spec to the answer's data. The order is the cheapest refusal first, and the file is read last of
-// all, so a request refused for who sends it, its step, its name, its type or its spec is never read.
-const upload = async ( request, limits ) => {
+// all, so a request refused for who sends it, its step, its name, its type, its spec, its stated length or a full gate is
+// never read. The gate admits `limits.concurrent` uploads at once and refuses the next at once: queued, each would hold its body
+// in memory while it waited, which is what the gate is there to prevent. Its place is given back however the upload ends.
+const upload = async ( request, limits, gate ) => {
     const session = request.session;
     const spec = request.params.spec;
     requireSpecOf( session, spec );
@@ -190,27 +259,22 @@ const upload = async ( request, limits ) => {
     if ( String( request.get( "content-type" ) || "" ).split( ";" )[ 0 ].trim().toLowerCase() !== "application/octet-stream" ) {
         throw refuse( "studio.refused.upload.type", exceptions.httpCode.C_415 );
     }
-    const db = context.instance.db;
-    const store = context.instance.store;
-    const kind = await kindOf( db, spec );
-    const bytes = await module.exports.readBody( request, limits.maxBytes );
-    // No blueprint catalogue: the data layer's content check binds a module's groups to it (checkUpload, loadTargets), so a
-    // read that bound them as well would only report the same anomalies twice, and read the catalogue on every upload.
-    const read = await readUpload( bytes, { spec: spec, kind: kind, fileName: name, limits: limits } );
-    if ( read.readBlocking ) {
-        // The data layer refuses it too; refused here, the answer carries the anomalies that say why, which the screen
-        // lists, since the file can be mended only by someone who knows what to mend (record §5.3).
-        throw refuse( "studio.refused.upload.blocked", exceptions.httpCode.C_422, { anomalies: anomaliesOf( read.anomalies ) } );
+    // The spec before the length, so that the nomenclatures or a spec that is none is refused for what it is, whatever its size.
+    const kind = await kindOf( context.instance.db, spec );
+    const declared = Number( request.get( "content-length" ) );
+    if ( Number.isFinite( declared ) && declared > limits.maxBytes ) {
+        throw refuseUnread( request, tooLarge() );
     }
-    if ( step === "check" ) {
-        const checked = await checkUpload( db, store, spec, read );
-        return { step: step, spec: spec, changes: checked.changes, anomalies: anomaliesOf( checked.anomalies ), written: false };
+    // Checked and taken in one turn of the event loop, after the last await, so two requests cannot both take the last place.
+    if ( gate.running >= limits.concurrent ) {
+        throw refuseUnread( request, refuse( "studio.refused.upload.busy", exceptions.httpCode.C_503 ) );
     }
-    const file = { name: name, size: bytes.length, sha256: createHash( "sha256" ).update( bytes ).digest( "hex" ) };
-    const loaded = await loadUpload( db, store, spec, read, { actor: session.studio.key, now: new Date(), file: file } );
-    // No count of the changes: the check before it showed them, and counting again compares the whole list once more
-    // (0.6-1.1 s for CL011 in Task 4) on top of the load itself.
-    return { step: step, spec: spec, changes: null, anomalies: anomaliesOf( loaded.anomalies ), written: true };
+    gate.running += 1;
+    try {
+        return await readAndApply( request, limits, { spec: spec, step: step, name: name, kind: kind } );
+    } finally {
+        gate.running -= 1;
+    }
 };
 
 /**
@@ -221,18 +285,25 @@ const upload = async ( request, limits ) => {
  * development version's after a load. Every answer is `no-store`, a refusal included: it is set first, and the
  * framework's error handler keeps it (measured).
  *
+ * Only `limits.concurrent` uploads are read, checked or loaded at once, counted by the handler: one handler per server.
+ *
  * @method
- * @param {Readonly<import( "@health-dev-portal/importer/upload" ).UploadLimits>} limits As `uploadLimits` gives them.
+ * @param {Readonly<import( "@health-dev-portal/importer/upload" ).UploadLimits & {concurrent: number}>} limits As
+ *     `uploadLimits` gives them.
  * @returns {function( Object, Object, function ): void} An Express handler. A refusal goes to the framework's error handler
  *     (`next`), so the shell shows it as it shows any other: 403 for anyone not an editor of the spec, 413 for a file over
- *     the size limit, 415 for a body that is not raw bytes, and 422, its `details` a `studio.refused.*` label, for the rest.
+ *     the size limit, 415 for a body that is not raw bytes, 503 `studio.refused.upload.busy` while as many uploads as
+ *     `concurrent` are under way, and 422, its `details` a `studio.refused.*` label, for the rest.
  * @public
  */
-module.exports.uploadHandler = ( limits ) => ( request, response, next ) => {
-    response.set( "Cache-Control", "no-store" );
-    upload( request, limits ).then( ( data ) => {
-        response.status( exceptions.httpCode.C_200 ).json( { isSuccessful: true, data: data } );
-    } ).catch( ( error ) => next( exceptions.raise( refusalOf( error ) ) ) );
+module.exports.uploadHandler = ( limits ) => {
+    const gate = { running: 0 };
+    return ( request, response, next ) => {
+        response.set( "Cache-Control", "no-store" );
+        upload( request, limits, gate ).then( ( data ) => {
+            response.status( exceptions.httpCode.C_200 ).json( { isSuccessful: true, data: data } );
+        } ).catch( ( error ) => next( exceptions.raise( refusalOf( error ) ) ) );
+    };
 };
 
 // The state of a spec's development version, as the screen names it: none yet, open, or in a release by its status.

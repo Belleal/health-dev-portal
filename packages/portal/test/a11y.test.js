@@ -19,18 +19,19 @@
  * Accessibility in real Chromium (plan 8a, Task 9; design record §8.5, EN 301 549): every kind of page, in both languages
  * where it has two, is opened in a browser and checked by axe against WCAG 2.1 A and AA. A rule is never switched off and
  * no element is excluded: a violation is fixed in the page or the stylesheet that has it. The studio's staff screens are
- * checked signed in, in both languages (plan 9a, Task 7).
+ * checked signed in, in both languages (plan 9a, Task 7); Upload as an editor, also after a check (plan 9b).
  */
 
 const { after, before, describe, it } = require( "node:test" );
 const assert = require( "node:assert/strict" );
 // A missing browser skips locally and fails in CI, as a missing seed does: a skipped check looks exactly like a passing one.
-const { IN_CI, SEED, SEEDED, get, startPortal } = require( "./support/server" );
+const { IN_CI, SEED, SEEDED, get, seedContent, startPortal } = require( "./support/server" );
 const { grant, signIn } = require( "./support/staff" );
 const { elementOf, pagesToCheck } = require( "./support/pages" );
 const { openDatabase } = require( "@health-dev-portal/data/database" );
 const { addMaintenance, setStatus } = require( "@health-dev-portal/data/status" );
 const { EVERY_SPEC, ROLE } = require( "@health-dev-portal/data/staff" );
+const { codeListCsv } = require( "@health-dev-portal/spec-model/downloads" );
 const paths = require( "#paths" );
 
 const TAGS = [ "wcag2a", "wcag2aa", "wcag21a", "wcag21aa" ];
@@ -113,12 +114,24 @@ describe( "Accessibility, in Chromium", { skip: !SEEDED && "the portal's seed is
             context.skip( skip );
             return;
         }
-        const people = [ [ "admin", [ "/studio/", "/app/people", "/app/settings", "/app/environment-status" ] ], [ "nobody", [ "/studio/" ] ] ];
+        const people = [ [ "admin", [ "/studio/", "/app/people", "/app/settings", "/app/environment-status" ] ], [ "editor", [ "/app/upload" ] ], [ "nobody", [ "/studio/" ] ] ];
         const found = [];
         for ( const [ username ] of people ) {
             await signIn( portal.url, username );
         }
         await grant( portal.database, "admin", [ { role: ROLE.ADMIN, spec: EVERY_SPEC } ] );
+        await grant( portal.database, "editor", [ { role: ROLE.EDITOR, spec: EVERY_SPEC } ] );
+        // A list's CSV the check accepts with warnings, so the result is drawn with an anomaly list: a word that mixes
+        // Latin and Cyrillic letters, and an entry valid until a version before its own (both warnings in spec-model).
+        const list = structuredClone( await seedContent( "CL008", SEED.nomenclatures ) );
+        list.list.entries.push( { ...structuredClone( list.list.entries[ 0 ] ), key: "9999", description: { bg: "Тeст", en: "Test" }, since: "1.5.0", validUntil: "1.0.0" } );
+        const checkedFile = Buffer.from( codeListCsv( list ) );
+        const analyse = async ( staffPage, label ) => {
+            const result = await new AxeBuilder( { page: staffPage } ).withTags( TAGS ).analyze();
+            for ( const one of result.violations ) {
+                found.push( `${ label } ${ one.id }: ${ one.nodes.map( ( node ) => node.target.join( " " ) ).join( " | " ) }` );
+            }
+        };
         for ( const [ username, addresses ] of people ) {
             for ( const language of [ "bg", "en" ] ) {
                 // A browser of its own per person and language: the cookies are the person's.
@@ -137,9 +150,15 @@ describe( "Accessibility, in Chromium", { skip: !SEEDED && "the portal's seed is
                     }
                     // The shell asks for its screen as it loads: axe must see the screen, not the page waiting for it.
                     await staffPage.waitForLoadState( "networkidle" );
-                    const result = await new AxeBuilder( { page: staffPage } ).withTags( TAGS ).analyze();
-                    for ( const one of result.violations ) {
-                        found.push( `${ username } ${ language } ${ address } ${ one.id }: ${ one.nodes.map( ( node ) => node.target.join( " " ) ).join( " | " ) }` );
+                    await analyse( staffPage, `${ username } ${ language } ${ address }` );
+                    // Upload once more after a check, with its result and an anomaly list drawn (plan 9b).
+                    if ( address === "/app/upload" ) {
+                        await staffPage.selectOption( "#ti-upload-spec", "CL008" );
+                        await staffPage.setInputFiles( "#ti-upload-file", { name: "CL008.csv", mimeType: "text/csv", buffer: checkedFile } );
+                        await staffPage.click( "#ti-upload-check" );
+                        await staffPage.waitForSelector( "#ti-upload-result li" );
+                        await staffPage.waitForLoadState( "networkidle" );
+                        await analyse( staffPage, `${ username } ${ language } ${ address } (checked)` );
                     }
                 }
                 await browserContext.close();

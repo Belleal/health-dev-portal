@@ -29,7 +29,10 @@
 const { after, before, describe, it, mock } = require( "node:test" );
 const assert = require( "node:assert/strict" );
 const { createHash } = require( "node:crypto" );
+const diagnostics = require( "node:diagnostics_channel" );
+const fs = require( "node:fs" );
 const http = require( "node:http" );
+const path = require( "node:path" );
 // First: it sets the environment ti-engine reads as it loads.
 const { IN_CI, SEED, SEEDED, seedContent, startPortal } = require( "./support/server" );
 const { workbookPart, zipOf } = require( "./support/archives" );
@@ -44,7 +47,9 @@ const { codeListCsv } = require( "@health-dev-portal/spec-model/downloads" );
 const labels = require( "../studio/labels.json" ).studio;
 
 // Small enough that a test file passes them cheaply, large enough for the seed's lists: CL009's CSV is about 1 KB.
-const LIMITS = Object.freeze( { maxBytes: 256 * 1024, maxInflatedBytes: 1024 * 1024, timeoutMs: 30000, maxMemoryMb: 256 } );
+const LIMITS = Object.freeze( { maxBytes: 256 * 1024, maxInflatedBytes: 1024 * 1024, timeoutMs: 30000, maxMemoryMb: 256, concurrent: 2 } );
+// The public e-Prescription workbook the seed was built from (npm run fixtures:fetch): 179 KB, 898 KB once inflated, 28 sheets.
+const MODULE_WORKBOOK = path.resolve( __dirname, "../../../.fixtures/public/eprescription-1.5.1.xlsx" );
 // The framework reads every JSON body under this limit before any route runs (web-server.js:651).
 const JSON_LIMIT = 1024 * 1024;
 const MiB = 1024 * 1024;
@@ -253,6 +258,75 @@ describe( "The upload route", { skip: !SEEDED && "build the seed first: npm run 
         assert.equal( await snapshot(), before, "nothing changed" );
     } );
 
+    // Each upload holds its file in memory, up to `maxBytes`, and reads it in a worker of up to `maxMemoryMb`: about half a
+    // gigabyte for CL011, in the process that serves the public site. So only `concurrent` run at once, and another is
+    // refused at once rather than queued, since a queue would hold its body in memory too.
+    it( "admits two uploads at once, refuses a third with 503 and writes nothing, and admits the next once they are done", async () => {
+        const editor = sessions.get( "editor" );
+        // Two uploads whose files are still arriving: each holds its place while the route waits for the rest. They are
+        // known to have reached the server by the channel Node announces every request on, and given a moment more to
+        // pass the framework's checks and reach the gate.
+        const arrived = [];
+        const onRequest = ( { request } ) => request.url.startsWith( "/app/upload/" ) && arrived.push( request.url );
+        diagnostics.subscribe( "http.server.request.start", onRequest );
+        const held = [ 0, 1 ].map( () => {
+            let controller = null;
+            const body = new ReadableStream( { start( opened ) {
+                controller = opened;
+                opened.enqueue( csv.subarray( 0, 64 ) );
+            } } );
+            return { finish: () => {
+                controller.enqueue( csv.subarray( 64 ) );
+                controller.close();
+            }, response: upload( "CL009", "check", editor, body ) };
+        } );
+        try {
+            for ( let wait = 0; arrived.length < held.length && wait < 100; wait++ ) {
+                await new Promise( ( resolve ) => setTimeout( resolve, 50 ) );
+            }
+            assert.equal( arrived.length, held.length, "both held uploads reached the server" );
+            await new Promise( ( resolve ) => setTimeout( resolve, 500 ) );
+        } finally {
+            diagnostics.unsubscribe( "http.server.request.start", onRequest );
+        }
+        const before = await snapshot();
+        await assertRefused( await upload( "CL009", "load", editor, csv ), 503, "studio.refused.upload.busy", "a third, while two are read" );
+        assert.equal( await snapshot(), before, "nothing changed" );
+        const settled = Symbol( "pending" );
+        for ( const one of held ) {
+            assert.equal( await Promise.race( [ one.response.then( () => "answered" ), Promise.resolve( settled ) ] ), settled, "the held uploads are still being read" );
+        }
+        for ( const one of held ) {
+            one.finish();
+        }
+        for ( const one of held ) {
+            assert.equal( ( await dataOf( await one.response, "a held upload, finished" ) ).step, "check" );
+        }
+        assert.equal( ( await dataOf( await upload( "CL009", "check", editor, csv ), "the next" ) ).step, "check" );
+    } );
+
+    // An aborted request emits nothing to listeners attached after it was aborted (measured on Node 26.3.1), so an upload
+    // whose client went away while the route was still looking up its spec waited for its file for good, and kept its slot.
+    it( "gives the slot back when a client goes away before its file is read", async () => {
+        const before = await snapshot();
+        const editor = sessions.get( "editor" );
+        const url = new URL( portal.url );
+        // More of them than there are slots: one that kept its slot would leave the upload after them refused.
+        for ( let attempt = 0; attempt <= LIMITS.concurrent; attempt++ ) {
+            await new Promise( ( resolve ) => {
+                const request = http.request( { host: url.hostname, port: url.port, method: "POST", path: "/app/upload/CL009?step=check", headers: { accept: "application/json",
+                    "content-type": "application/octet-stream", "content-length": 64 * 1024, "x-upload-name": "CL009.csv", cookie: editor.cookie, "x-xsrf-token": editor.token,
+                    origin: portal.url } } );
+                request.on( "error", () => resolve() );
+                request.on( "close", () => resolve() );
+                request.write( csv.subarray( 0, 64 ), () => request.destroy() );
+            } );
+        }
+        await new Promise( ( resolve ) => setTimeout( resolve, 500 ) );
+        assert.equal( ( await dataOf( await upload( "CL009", "check", editor, csv ), "after the aborted ones" ) ).step, "check" );
+        assert.equal( await snapshot(), before, "nothing changed" );
+    } );
+
     it( "refuses an inflation bomb, a file of the wrong kind, a Windows-1251 CSV and a sheet of another list, each with its label", async () => {
         const before = await snapshot();
         const editor = sessions.get( "editor" );
@@ -264,7 +338,13 @@ describe( "The upload route", { skip: !SEEDED && "build the seed first: npm run 
             [ "a CSV named as a workbook", "CL009", csv, "CL009.xlsx", "studio.refused.upload.format" ],
             [ "a list's CSV for a module", SEED.ePrescription.spec, csv, "CL009.csv", "studio.refused.upload.spec" ],
             [ "a CSV in Windows-1251", "CL009", cp1251( csv.toString( "utf8" ) ), "CL009.csv", "studio.refused.upload.encoding" ],
-            [ "a sheet of another list", "CL009", zipOf( { "xl/workbook.xml": workbookPart( [ "CL008" ] ) } ), "CL009.xlsx", "studio.refused.upload.spec" ]
+            [ "a sheet of another list", "CL009", zipOf( { "xl/workbook.xml": workbookPart( [ "CL008" ] ) } ), "CL009.xlsx", "studio.refused.upload.spec" ],
+            // A workbook of another kind than the spec's (Review Focus 1). A module's workbook is many sheets, which a code
+            // list's never is, so the importer refuses it by its count before it looks at their names; a list's one sheet
+            // is read as a code list's, which a module is not.
+            [ "the e-Prescription workbook for a code list", "CL009", fs.readFileSync( MODULE_WORKBOOK ), "eprescription-1.5.1.xlsx", "studio.refused.upload.sheets" ],
+            [ "a code list's one-sheet workbook for a module", SEED.ePrescription.spec, zipOf( { "xl/workbook.xml": workbookPart( [ "CL009" ] ) } ), "CL009.xlsx",
+                "studio.refused.upload.spec" ]
         ];
         for ( const [ what, spec, body, name, details ] of refusals ) {
             for ( const step of [ "check", "load" ] ) {
@@ -484,6 +564,33 @@ describe( "The upload route", { skip: !SEEDED && "build the seed first: npm run 
             // Another file of the same name: Load waits for a new check.
             await choose( page, "CL008.csv", Buffer.concat( [ cl008, Buffer.from( "\r\n" ) ] ) );
             assert.equal( await disabled( page, "#ti-upload-load" ), true, "another file" );
+            await browserContext.close();
+        } );
+
+        // Load is the last successful check's: a check of the same file that is then refused, for its time, a fault or a full
+        // gate, leaves nothing checked, and so nothing to load.
+        it( "takes Load away when a check of the same file is refused", { timeout: 60000 }, async ( context ) => {
+            if ( skip !== null ) {
+                context.skip( skip );
+                return;
+            }
+            const { context: browserContext, page } = await open( "editor", "bg" );
+            await page.selectOption( "#ti-upload-spec", "CL008" );
+            await choose( page, "CL008.csv", cl008 );
+            const checked = answerOf( page, "check" );
+            await page.click( "#ti-upload-check" );
+            await checked;
+            await page.waitForFunction( () => !document.querySelector( "#ti-upload-load" ).disabled );
+            // The server's answer to a full gate, as the framework's error handler writes it.
+            await page.route( ( url ) => url.pathname === "/app/upload/CL008", ( route ) => route.fulfill( { status: 503, contentType: "application/json; charset=utf-8",
+                headers: { "cache-control": "no-store" }, body: JSON.stringify( { isSuccessful: false, message: "busy",
+                    exception: { code: 4002, label: "system.exceptions.4002", httpCode: 503, data: { details: "studio.refused.upload.busy" } } } ) } ) );
+            const refused = answerOf( page, "check" );
+            await page.click( "#ti-upload-check" );
+            await refused;
+            await page.waitForFunction( ( text ) => document.querySelector( "#ti-upload-status" ).textContent.includes( text ), labels.refused.upload.busy.bg );
+            assert.equal( await disabled( page, "#ti-upload-load" ), true, "nothing checked to load" );
+            assert.equal( await page.$( "#ti-upload-result" ), null, "the earlier result is gone with it" );
             await browserContext.close();
         } );
 

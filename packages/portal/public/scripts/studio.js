@@ -784,6 +784,13 @@
                 const file = this.file;
                 const sent = { spec: one.id, name: file.name, size: file.size, lastModified: file.lastModified };
                 const target = `${ one.text } · ${ kindText( one.kind ) }`;
+                // A new check replaces the last one, whatever it answers: left in place, a check of the same file that was then
+                // refused (its time, a fault, a full gate) kept Load offered on the strength of the earlier one.
+                if ( step === "check" ) {
+                    this.checked = null;
+                    this.checkedChanges = null;
+                    this.clearResult();
+                }
                 this.working = step;
                 this.statusText = step === "check" ? label( "studio.upload.working-check", "Checking the file…" ) : label( "studio.upload.working-load", "Loading the file into development…" );
                 postFile( one.id, step, file ).then( ( data ) => {
