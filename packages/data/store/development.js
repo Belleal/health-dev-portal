@@ -21,7 +21,7 @@ const { ANOMALY_LEVEL, SPEC_KIND, STAGE } = require( "@health-dev-portal/spec-mo
 const { ConstraintError } = require( "#database" );
 const { authorOf, recheckVersion } = require( "#editing" );
 const { loadTargets, readContent } = require( "#targets" );
-const { ensureSpec, findVersion, loadAnomalies, storeContent, storeVersion } = require( "#versions" );
+const { ensureSpec, findVersion, loadAnomalies, replaceContent, storeContent, storeVersion } = require( "#versions" );
 
 // What a development version starts from, the most advanced first (design record §7.1).
 const SOURCES = Object.freeze( [ STAGE.IMPLEMENTATION, STAGE.TESTING, STAGE.PRODUCTION ] );
@@ -86,7 +86,8 @@ module.exports.startDevelopment = async ( db, store, spec ) => {
 // Puts content into a spec's development version, started first when there is none: from its most advanced version, or, for a
 // spec that has none, from nothing. `content` is the version, or a function of what the development version holds now, read
 // after it exists, so that what an upload keeps is what the version holds when the write is made, not what it held before
-// another edit landed.
+// another edit landed. It is made from the rows the write itself reads (`replaceContent`): read once beforehand as well,
+// CL011's 39,012 rows were read and decoded twice per upload (plan 9b, Task 4b).
 const intoDevelopment = async ( db, store, spec, kind, content, author, recorded ) => {
     const build = typeof content === "function" ? content : () => content;
     const found = await developing( db, spec );
@@ -98,7 +99,11 @@ const intoDevelopment = async ( db, store, spec, kind, content, author, recorded
     } else {
         id = await storeDevelopment( db, { spec: spec, kind: kind, content: { ...build( null ), version: null }, base: null } );
     }
-    await storeContent( db, id, { ...build( typeof content === "function" ? await readContent( db, id ) : null ), version: null }, [], author, recorded );
+    if ( typeof content === "function" ) {
+        await replaceContent( db, id, ( kept ) => ( { ...content( kept ), version: null } ), [], author, recorded );
+    } else {
+        await storeContent( db, id, { ...content, version: null }, [], author, recorded );
+    }
     return { anomalies: await recheckVersion( db, store, id ) };
 };
 

@@ -81,6 +81,41 @@ eachDatabase( "Database", ( db ) => {
         ] ), ( error ) => /syntax error/.test( error.message ) && !/no transaction/.test( error.message ) );
         assert.deepEqual( await db().get( "SELECT COUNT(*) AS n FROM t" ), { n: 0 } );
     } );
+
+    // node:sqlite runs a statement synchronously, and the SQLite driver once returned without the loop turning: a call of
+    // the data layer that took 15 s held every other request for all of it (plan 9b, Task 4b). A round trip to PostgreSQL
+    // lets the loop turn by itself.
+    it( "lets the event loop turn at every call, as a round trip does", async () => {
+        let turns = 0;
+        let running = true;
+        const tick = () => {
+            turns += 1;
+            if ( running ) {
+                setImmediate( tick );
+            }
+        };
+        setImmediate( tick );
+        await db().run( "INSERT INTO t ( a, b ) VALUES ( ?, ? )", [ 1, "x" ] );
+        await db().get( "SELECT b FROM t WHERE a = ?", [ 1 ] );
+        await db().all( "SELECT a, b FROM t" );
+        await db().batch( [ { sql: "UPDATE t SET b = ? WHERE a = ?", params: [ "y", 1 ] } ] );
+        running = false;
+        assert.ok( turns >= 4, `the loop turned ${ turns } times in four calls` );
+    } );
+} );
+
+describe( "The SQLite driver", () => {
+
+    // A statement that writes several rows keeps a journal of its own, which SQLite spills to a temporary file by default:
+    // inserting CL011's 39,012 items took 2.3 to 4.0 s with the file and 0.3 to 1.3 s in memory (plan 9b, Task 4b).
+    it( "keeps a statement's own journal in memory", async () => {
+        const db = await openDatabase( "sqlite::memory:" );
+        try {
+            assert.deepEqual( await db.get( "PRAGMA temp_store" ), { temp_store: 2 } );
+        } finally {
+            await db.close();
+        }
+    } );
 } );
 
 describe( "insertStatements", () => {

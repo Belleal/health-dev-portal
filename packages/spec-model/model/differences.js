@@ -34,7 +34,40 @@ const canonical = ( value ) => {
     }
     return JSON.stringify( value === undefined ? null : value );
 };
-const same = ( a, b ) => canonical( a ) === canonical( b );
+
+// Whether `canonical` writes two values alike, found without writing either: written out, every field of CL011's 39,005
+// entries on both sides took 0.27 s of a changelog refresh's 0.5 s (plan 9b, Task 4b). Keys are compared as sets, as
+// their sorted lists are; an array with a hole, which `canonical` writes as nothing, and two primitives that differ are
+// left to `canonical` itself. The data layer's item-diff.js holds the same comparison for stored data.
+const same = ( a, b ) => {
+    if ( a === b ) {
+        return true;
+    }
+    if ( Array.isArray( a ) || Array.isArray( b ) ) {
+        if ( !Array.isArray( a ) || !Array.isArray( b ) || a.length !== b.length ) {
+            return false;
+        }
+        for ( let index = 0; index < a.length; index += 1 ) {
+            if ( !( index in a ) || !( index in b ) ) {
+                return canonical( a ) === canonical( b );
+            }
+            if ( !same( a[ index ], b[ index ] ) ) {
+                return false;
+            }
+        }
+        return true;
+    }
+    const objectA = a !== null && typeof a === "object";
+    const objectB = b !== null && typeof b === "object";
+    if ( objectA || objectB ) {
+        if ( !objectA || !objectB ) {
+            return false;
+        }
+        const keys = Object.keys( a );
+        return keys.length === Object.keys( b ).length && keys.every( ( key ) => Object.prototype.propertyIsEnumerable.call( b, key ) && same( a[ key ], b[ key ] ) );
+    }
+    return canonical( a ) === canonical( b );
+};
 
 const own = ( node, ...children ) => Object.fromEntries( Object.entries( node ).filter( ( [ field ] ) => !children.includes( field ) ) );
 

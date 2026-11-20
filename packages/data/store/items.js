@@ -31,20 +31,9 @@ const sha256 = ( text ) => crypto.createHash( "sha256" ).update( text ).digest( 
 // A shallow copy without the given fields: the content comes frozen from the importer and is never changed here.
 const without = ( object, ...fields ) => Object.fromEntries( Object.entries( object ).filter( ( [ field ] ) => !fields.includes( field ) ) );
 
-/**
- * Turns a version's content into items: one per message, element, condition, dictionary entry, binding, code-list
- * column, entry or rule (design record §3.2). Each keeps its identity, its parent and its position among its siblings,
- * and its own fields as JSON without its children. The content's hash is over the items, so the same content always
- * hashes alike.
- *
- * @method
- * @param {string} kind One of `SPEC_KIND`: module, code-list or rules.
- * @param {import( "#definitions" ).VersionContent} content Change notes, if present, are left out.
- * @returns {{items: import( "#definitions" ).ItemRow[], hash: string}}
- * @throws {TypeError} For a kind without content, or a field the items could not give back.
- * @public
- */
-module.exports.encodeContent = ( kind, content ) => {
+// Every item of a content in the order `encodeContent` numbers them, each given to `add` with its kind, identity, parent's
+// number, place among its siblings and own fields; `add` returns the item's number.
+const eachItem = ( kind, content, add ) => {
     const fields = FIELDS[ kind ];
     if ( !fields ) {
         throw new TypeError( `A ${ kind } version has no content to store.` );
@@ -53,13 +42,6 @@ module.exports.encodeContent = ( kind, content ) => {
     if ( unknown.length ) {
         throw new TypeError( `A ${ kind } version cannot store ${ unknown.join( ", " ) }: it would not come back.` );
     }
-    const items = [];
-    const add = ( itemKind, identity, parent, position, data ) => {
-        const json = JSON.stringify( data );
-        items.push( { item_no: items.length + 1, kind: itemKind, identity: identity === undefined ? null : identity, parent_no: parent, position_no: position, data: json,
-            hash: sha256( json ) } );
-        return items.length;
-    };
     if ( kind === SPEC_KIND.MODULE ) {
         const element = ( node, parent, position ) => {
             const number = add( "element", node.identity, parent, position, without( node, "children" ) );
@@ -80,13 +62,99 @@ module.exports.encodeContent = ( kind, content ) => {
     } else {
         content.rules.forEach( ( rule, index ) => add( "rule", rule.id, null, index, rule ) );
     }
-    return { items: items, hash: sha256( JSON.stringify( items.map( ( item ) => [ item.kind, item.identity, item.parent_no, item.position_no, item.data ] ) ) ) };
+};
+
+// What a content's hash is over: its items as one JSON array of [kind, identity, parent, position, data]. Fed to the hash
+// item by item, a megabyte at a time, the array's text is never made whole, which for CL011 ran to 50 MB (plan 9b, Task
+// 4b); the bytes are the array's, so the hash is the one stored versions already carry.
+const HASHED_AT = 1 << 20;
+const contentHasher = () => {
+    const hash = crypto.createHash( "sha256" );
+    let pending = "[";
+    let first = true;
+    return {
+        add: ( item ) => {
+            pending += `${ first ? "" : "," }${ JSON.stringify( [ item.kind, item.identity, item.parent_no, item.position_no, item.data ] ) }`;
+            first = false;
+            if ( pending.length >= HASHED_AT ) {
+                hash.update( pending );
+                pending = "";
+            }
+        },
+        digest: () => hash.update( `${ pending }]` ).digest( "hex" )
+    };
+};
+
+/**
+ * Turns a version's content into items: one per message, element, condition, dictionary entry, binding, code-list
+ * column, entry or rule (design record §3.2). Each keeps its identity, its parent and its position among its siblings,
+ * and its own fields as JSON without its children. The content's hash is over the items, so the same content always
+ * hashes alike.
+ *
+ * @method
+ * @param {string} kind One of `SPEC_KIND`: module, code-list or rules.
+ * @param {import( "#definitions" ).VersionContent} content Change notes, if present, are left out.
+ * @returns {{items: import( "#definitions" ).ItemRow[], hash: string}}
+ * @throws {TypeError} For a kind without content, or a field the items could not give back.
+ * @public
+ */
+module.exports.encodeContent = ( kind, content ) => {
+    const items = [];
+    const hash = contentHasher();
+    eachItem( kind, content, ( itemKind, identity, parent, position, data ) => {
+        const json = JSON.stringify( data );
+        const item = { item_no: items.length + 1, kind: itemKind, identity: identity === undefined ? null : identity, parent_no: parent, position_no: position, data: json,
+            hash: sha256( json ) };
+        items.push( item );
+        hash.add( item );
+        return items.length;
+    } );
+    return { items: items, hash: hash.digest() };
+};
+
+/**
+ * A content's hash, as `encodeContent` gives it, without making its items: a write that records only the hash makes no row
+ * and no hash per item, 39,005 of each for CL011 (plan 9b, Task 4b).
+ *
+ * @method
+ * @param {string} kind One of `SPEC_KIND`: module, code-list or rules.
+ * @param {import( "#definitions" ).VersionContent} content
+ * @param {Map<Object, string>} [written] Items' fields already written out from these very objects, unchanged since, as
+ *     `diffKeyed` leaves them: taken as they are, CL011's 39,005 entries are not written out a second time.
+ * @returns {string}
+ * @throws {TypeError} As `encodeContent` does.
+ * @private
+ */
+module.exports.contentHash = ( kind, content, written ) => {
+    const hash = contentHasher();
+    let count = 0;
+    eachItem( kind, content, ( itemKind, identity, parent, position, data ) => {
+        count += 1;
+        hash.add( { kind: itemKind, identity: identity === undefined ? null : identity, parent_no: parent, position_no: position,
+            data: written && written.has( data ) ? written.get( data ) : JSON.stringify( data ) } );
+        return count;
+    } );
+    return hash.digest();
 };
 
 const TOP = Object.freeze( { message: "messages", condition: "conditions", dictionary: "dictionary", "condition-binding": "conditionBindings",
     "blueprint-binding": "blueprintBindings", rule: "rules" } );
 const CHILDREN = Object.freeze( { element: [ "elements", "children" ], column: [ "columns" ], entry: [ "entries" ] } );
-const SHELL = Object.freeze( { message: { elements: [] }, element: { children: [] }, list: { columns: [], entries: [] } } );
+
+// The empty children an object of each kind is given before they are placed, made fresh for each: copied from a template
+// with structuredClone, they cost 50 ms per decoding of CL011, whose 39,005 entries have none, and 0.3 s of an upload of it
+// (plan 9b, Task 4b).
+const SHELL = Object.freeze( { message: () => ( { elements: [] } ), element: () => ( { children: [] } ), list: () => ( { columns: [], entries: [] } ) } );
+
+// The object an item's data makes. Parsed JSON is already a fresh object of its own, so one with no children to receive
+// is used as it is rather than copied again.
+const objectOf = ( item ) => {
+    const parsed = JSON.parse( item.data );
+    if ( Object.hasOwn( SHELL, item.kind ) ) {
+        return { ...parsed, ...SHELL[ item.kind ]() };
+    }
+    return parsed !== null && typeof parsed === "object" && !Array.isArray( parsed ) ? parsed : { ...parsed };
+};
 
 /**
  * Builds a version's content back from its rows, and says which row each object came from. Every object is made first
@@ -109,7 +177,7 @@ module.exports.decodeRows = ( kind, spec, number, items ) => {
         if ( !( item.kind in TOP ) && !( item.kind in CHILDREN ) && item.kind !== "list" ) {
             throw new TypeError( `Unknown item kind "${ item.kind }" in ${ spec } ${ number }.` );
         }
-        const object = { ...JSON.parse( item.data ), ...structuredClone( SHELL[ item.kind ] || {} ) };
+        const object = objectOf( item );
         objects.set( item.item_no, object );
         rowOf.set( object, item );
     }
@@ -131,9 +199,21 @@ module.exports.decodeRows = ( kind, spec, number, items ) => {
         array.push( object );
         arrays.add( array );
     }
-    const rank = ( object ) => rowOf.get( object );
+    const order = ( a, b ) => {
+        const first = rowOf.get( a );
+        const second = rowOf.get( b );
+        return first.position_no - second.position_no || first.item_no - second.item_no;
+    };
     for ( const array of arrays ) {
-        array.sort( ( a, b ) => rank( a ).position_no - rank( b ).position_no || rank( a ).item_no - rank( b ).item_no );
+        // Rows come by item number, so siblings are almost always in order already: one look along them instead of a sort,
+        // which a run already in order would leave as it is.
+        let ordered = true;
+        for ( let index = 1; ordered && index < array.length; index += 1 ) {
+            ordered = order( array[ index - 1 ], array[ index ] ) <= 0;
+        }
+        if ( !ordered ) {
+            array.sort( order );
+        }
     }
     let content;
     if ( kind === SPEC_KIND.MODULE ) {

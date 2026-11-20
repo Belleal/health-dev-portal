@@ -33,6 +33,41 @@ const canonical = ( value ) => {
     return JSON.stringify( value === undefined ? null : value );
 };
 
+// Whether `canonical` writes two values alike, found without writing either: written out, the two strings per item took
+// 1.4 s of an upload of CL011, whose 39,005 entries each differ from the stored ones in their source row (plan 9b, Task
+// 4b). Keys are compared as sets, as their sorted lists are; an array with a hole, which `canonical` writes as nothing, and
+// two primitives that differ are left to `canonical` itself. The model's differences.js compares a content's fields alike.
+const sameValue = ( left, right ) => {
+    if ( left === right ) {
+        return true;
+    }
+    if ( Array.isArray( left ) || Array.isArray( right ) ) {
+        if ( !Array.isArray( left ) || !Array.isArray( right ) || left.length !== right.length ) {
+            return false;
+        }
+        for ( let index = 0; index < left.length; index += 1 ) {
+            if ( !( index in left ) || !( index in right ) ) {
+                return canonical( left ) === canonical( right );
+            }
+            if ( !sameValue( left[ index ], right[ index ] ) ) {
+                return false;
+            }
+        }
+        return true;
+    }
+    const leftObject = left !== null && typeof left === "object";
+    const rightObject = right !== null && typeof right === "object";
+    if ( leftObject || rightObject ) {
+        if ( !leftObject || !rightObject ) {
+            return false;
+        }
+        const keys = Object.keys( left );
+        return keys.length === Object.keys( right ).length
+            && keys.every( ( key ) => Object.prototype.propertyIsEnumerable.call( right, key ) && sameValue( left[ key ], right[ key ] ) );
+    }
+    return canonical( left ) === canonical( right );
+};
+
 // Bindings are derived, but matched by their identity like any item, so a save that leaves them as they were moves none.
 const BINDINGS = Object.freeze( [
     [ "condition-binding", "conditionBindings", ( binding ) => `${ binding.message } ${ binding.element } ${ binding.condition }` ],
@@ -66,7 +101,7 @@ const keyedItems = ( kind, content ) => {
  * @returns {boolean}
  * @public
  */
-module.exports.sameData = ( left, right ) => canonical( JSON.parse( left ) ) === canonical( JSON.parse( right ) );
+module.exports.sameData = ( left, right ) => left === right || sameValue( JSON.parse( left ), JSON.parse( right ) );
 
 /**
  * The version's next item number once a diff is written: past every number it inserts.
@@ -89,10 +124,20 @@ module.exports.nextAfter = ( next, diff ) => diff.inserts.reduce( ( highest, row
  * @returns {Map<string, import( "#definitions" ).ItemRow>}
  * @public
  */
-module.exports.keyRows = ( kind, rows ) => {
-    const { content, rowOf } = decodeRows( kind, null, null, rows );
-    return new Map( [ ...keyedItems( kind, content ) ].map( ( [ key, item ] ) => [ key, rowOf.get( item.node ) ] ) );
-};
+module.exports.keyRows = ( kind, rows ) => module.exports.keyDecoded( kind, decodeRows( kind, null, null, rows ) );
+
+/**
+ * Stored rows under their item keys, as `keyRows` gives them, from a decoding of the rows already made: a write that
+ * decodes a version's rows for its own use keys them from that decoding instead of making another (plan 9b, Task 4b).
+ * Keyed before the decoded content is given to anything that might change it.
+ *
+ * @method
+ * @param {string} kind One of `SPEC_KIND`: module, code-list or rules.
+ * @param {{content: Object, rowOf: Map<Object, import( "#definitions" ).ItemRow>}} decoded What `decodeRows` gave.
+ * @returns {Map<string, import( "#definitions" ).ItemRow>}
+ * @private
+ */
+module.exports.keyDecoded = ( kind, decoded ) => new Map( [ ...keyedItems( kind, decoded.content ) ].map( ( [ key, item ] ) => [ key, decoded.rowOf.get( item.node ) ] ) );
 
 /**
  * What it takes to make stored rows hold a new content, matching them by item key (plan 6a, decision 3).
@@ -111,8 +156,24 @@ module.exports.keyRows = ( kind, rows ) => {
  *     moves: import( "#definitions" ).ItemRow[]}} Rows as they are to be written; deletes as they were.
  * @public
  */
-module.exports.diffRows = ( kind, stored, content, next ) => {
-    const before = module.exports.keyRows( kind, stored );
+module.exports.diffRows = ( kind, stored, content, next ) => module.exports.diffKeyed( kind, module.exports.keyRows( kind, stored ), stored, content, next );
+
+/**
+ * `diffRows`, with the stored rows already under their keys (`keyDecoded`).
+ *
+ * @method
+ * @param {string} kind One of `SPEC_KIND`: module, code-list or rules.
+ * @param {Map<string, import( "#definitions" ).ItemRow>} before The stored rows by key, as `keyRows` gives them.
+ * @param {import( "#definitions" ).ItemRow[]} stored The same rows, with their revisions.
+ * @param {Object} content
+ * @param {number} [next] As for `diffRows`.
+ * @param {Map<Object, string>} [written] Filled with each item's fields as they were written out, by the object they were
+ *     written from, for `contentHash` to take rather than write them out again.
+ * @returns {{updates: import( "#definitions" ).ItemRow[], inserts: import( "#definitions" ).ItemRow[], deletes: import( "#definitions" ).ItemRow[],
+ *     moves: import( "#definitions" ).ItemRow[]}} As for `diffRows`.
+ * @private
+ */
+module.exports.diffKeyed = ( kind, before, stored, content, next, written ) => {
     const after = keyedItems( kind, content );
     next = Math.max( next || 0, stored.reduce( ( highest, row ) => Math.max( highest, row.item_no ), 0 ) + 1 );
     const numbers = new Map( [ ...after.keys() ].map( ( key ) => [ key, before.has( key ) ? before.get( key ).item_no : next++ ] ) );
@@ -120,6 +181,9 @@ module.exports.diffRows = ( kind, stored, content, next ) => {
     for ( const [ key, item ] of after ) {
         const parent = item.parent === null ? null : numbers.get( item.parent );
         const data = JSON.stringify( item.data );
+        if ( written ) {
+            written.set( item.data, data );
+        }
         const row = before.get( key );
         if ( !row ) {
             result.inserts.push( { item_no: numbers.get( key ), kind: item.kind, identity: item.identity, parent_no: parent, position_no: item.position, data: data,

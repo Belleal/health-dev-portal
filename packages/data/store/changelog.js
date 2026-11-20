@@ -152,9 +152,41 @@ const reconcile = ( versionId, differences, entries ) => {
  * @throws {RangeError} When there is no such version.
  * @public
  */
-module.exports.refreshChangelog = async ( db, versionId ) => {
+module.exports.refreshChangelog = async ( db, versionId ) => refresh( db, versionId, null );
+
+/**
+ * `refreshChangelog` right after a content write, given what the write wrote: while the version's hash is still the one
+ * written, the content is the one given, not read back. Read back, CL011's 39,012 rows took 0.4 s of every edit (plan 9b,
+ * Task 4b); once another write has changed the hash, it is read as `refreshChangelog` reads it.
+ *
+ * @method
+ * @param {import( "#definitions" ).Database} db
+ * @param {string} versionId
+ * @param {{hash: string, content: function(): import( "#definitions" ).VersionContent}} written The hash written, and the
+ *     content it is the hash of, made when it is needed.
+ * @returns {Promise<{added: number, updated: number, removed: number, flagged: number, superseded?: boolean}>} As
+ *     `refreshChangelog` gives.
+ * @throws {FrozenVersionError} When the version is frozen.
+ * @throws {RangeError} When there is no such version.
+ * @private
+ */
+module.exports.refreshWritten = async ( db, versionId, written ) => refresh( db, versionId, written );
+
+// The version as `loadVersion` gives the fields a refresh reads, its content taken from what was written when the version
+// still holds it: equal hashes are equal content, which the batch's stale check holds to.
+const currentVersion = async ( db, versionId, written ) => {
+    if ( written ) {
+        const row = await db.get( "SELECT s.kind, v.base_id, v.content_hash FROM versions v JOIN specs s ON s.id = v.spec_id WHERE v.id = ?", [ versionId ] );
+        if ( row && row.content_hash !== null && row.content_hash === written.hash ) {
+            return { kind: row.kind, base: row.base_id, contentHash: row.content_hash, content: written.content() };
+        }
+    }
+    return loadVersion( db, versionId );
+};
+
+const refresh = async ( db, versionId, written ) => {
     for ( let attempt = 1; attempt <= ATTEMPTS; attempt += 1 ) {
-        const version = await loadVersion( db, versionId );
+        const version = await currentVersion( db, versionId, written );
         if ( !version ) {
             throw new RangeError( `There is no version ${ versionId }.` );
         }

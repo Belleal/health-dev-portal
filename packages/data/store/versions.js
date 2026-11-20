@@ -18,8 +18,8 @@
 const crypto = require( "node:crypto" );
 const { ConstraintError, insertStatements } = require( "#database" );
 const { guardStatements, reviewStatement, staleStatement } = require( "#schema" );
-const { decodeContent, encodeContent } = require( "#items" );
-const { diffRows, nextAfter } = require( "#item-diff" );
+const { contentHash, decodeContent, decodeRows, encodeContent } = require( "#items" );
+const { diffKeyed, keyDecoded, keyRows, nextAfter } = require( "#item-diff" );
 const { RELEASE_STATUS, STAGE } = require( "@health-dev-portal/spec-model/kinds" );
 
 // Another write in between makes a replacement stale; it is computed again, this many times at most.
@@ -78,6 +78,11 @@ const NAMED_BY = Object.freeze( { identity: [ "element", "message" ], key: [ "en
 // (design record §7.11): first the item read from the same sheet and row, else — for an item an editor made, which has
 // no source — the item its details name.
 const anomalyStatements = ( versionId, rows, anomalies ) => {
+    // With none to map, no row is read: parsing every row's data for its source took 0.1 s of each write of CL011, which
+    // has none (plan 9b, Task 4b).
+    if ( !anomalies.length ) {
+        return [];
+    }
     const bySource = new Map();
     const named = new Map();
     for ( const row of rows ) {
@@ -323,12 +328,35 @@ module.exports.loadApprovedContent = async ( db, versionId ) => {
  * @throws {Error} When other writes changed the version under every one of three attempts.
  * @public
  */
-module.exports.storeContent = async ( db, versionId, content, anomalies, author, recorded = "workbook" ) => {
+module.exports.storeContent = async ( db, versionId, content, anomalies, author, recorded = "workbook" ) => replace( db, versionId, { content: content }, anomalies, author,
+    recorded );
+
+/**
+ * `storeContent`, with the content made in each attempt from what the version holds as that attempt reads it: `make` is
+ * given its content as `readContent` gives a development version's, or `null` when it has none. An upload keeps a list's
+ * fields from the version it replaces, so it makes its content from the rows the replacement is computed against, instead
+ * of reading the version once more beforehand (plan 9b, Task 4b).
+ *
+ * @method
+ * @param {import( "#definitions" ).Database} db
+ * @param {string} versionId A version in development.
+ * @param {function( import( "#definitions" ).VersionContent|null ): import( "#definitions" ).VersionContent|null} make
+ * @param {import( "@health-dev-portal/spec-model/definitions" ).Anomaly[]} anomalies
+ * @param {{actor: string, now: Date}} [author] As for `storeContent`.
+ * @param {string|Object} recorded As for `storeContent`.
+ * @returns {Promise<void>}
+ * @throws {FrozenVersionError|UnderReviewError|RangeError|Error} As `storeContent` does.
+ * @private
+ */
+module.exports.replaceContent = async ( db, versionId, make, anomalies, author, recorded ) => replace( db, versionId, { make: make }, anomalies, author, recorded );
+
+// The body of both: `given` holds the content, or `make`, which makes it from the version's.
+const replace = async ( db, versionId, given, anomalies, author, recorded ) => {
     for ( let attempt = 1; attempt <= ATTEMPTS; attempt += 1 ) {
         // Read before the rows, and checked again in the batch: a difference computed from rows read before another write
         // undid that write, or left an item under a parent it removed, and the version no longer loaded (final review, C2).
-        const row = await db.get( `SELECT s.kind, v.content_hash, v.next_item_no, r.status AS release_status FROM versions v JOIN specs s ON s.id = v.spec_id
-            LEFT JOIN releases r ON r.id = v.release_id WHERE v.id = ?`, [ versionId ] );
+        const row = await db.get( `SELECT s.kind, v.spec_id, v.number, v.content_hash, v.next_item_no, r.status AS release_status FROM versions v
+            JOIN specs s ON s.id = v.spec_id LEFT JOIN releases r ON r.id = v.release_id WHERE v.id = ?`, [ versionId ] );
         if ( !row ) {
             throw new RangeError( `There is no version ${ versionId }.` );
         }
@@ -336,7 +364,19 @@ module.exports.storeContent = async ( db, versionId, content, anomalies, author,
             throw new UnderReviewError( versionId );
         }
         const stored = await module.exports.loadItems( db, versionId );
-        const diff = content ? diffRows( row.kind, stored, content, row.next_item_no ) : { updates: [], inserts: [], deletes: stored, moves: [] };
+        let made = given.content;
+        let keyed = null;
+        if ( given.make ) {
+            const decoded = decodeRows( row.kind, row.spec_id, row.number, stored );
+            // Keyed before `make` sees what was decoded, so that nothing it does to it can move a key.
+            keyed = keyDecoded( row.kind, decoded );
+            made = given.make( row.content_hash === null ? null : decoded.content );
+        }
+        // Each item's fields, written out for the difference, are hashed as they were written: the content is not written
+        // out a second time.
+        const written = new Map();
+        const diff = made ? diffKeyed( row.kind, keyed || keyRows( row.kind, stored ), stored, made, row.next_item_no, written )
+            : { updates: [], inserts: [], deletes: stored, moves: [] };
         try {
             await db.batch( [
                 ...guardStatements( versionId ),
@@ -345,7 +385,7 @@ module.exports.storeContent = async ( db, versionId, content, anomalies, author,
                 ...module.exports.rowStatements( versionId, diff ),
                 ...module.exports.anomalyReplacement( versionId, module.exports.rowsAfter( stored, diff ), anomalies ),
                 { sql: "UPDATE versions SET content_hash = ?, next_item_no = ? WHERE id = ?",
-                    params: [ content ? encodeContent( row.kind, content ).hash : null, nextAfter( row.next_item_no, diff ), versionId ] },
+                    params: [ made ? contentHash( row.kind, made, written ) : null, nextAfter( row.next_item_no, diff ), versionId ] },
                 ...( author ? [ module.exports.editLogStatement( versionId, author, recorded ) ] : [] )
             ] );
             return;

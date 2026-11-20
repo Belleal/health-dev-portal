@@ -18,10 +18,10 @@
 const crypto = require( "node:crypto" );
 const { checkContent } = require( "@health-dev-portal/importer/check" );
 const { RELEASE_STATUS, SPEC_KIND, STAGE } = require( "@health-dev-portal/spec-model/kinds" );
-const { refreshChangelog } = require( "#changelog" );
+const { refreshWritten } = require( "#changelog" );
 const { ConstraintError } = require( "#database" );
-const { decodeContent, decodeRows, encodeContent } = require( "#items" );
-const { diffRows, nextAfter, sameData } = require( "#item-diff" );
+const { contentHash, decodeContent, decodeRows } = require( "#items" );
+const { diffKeyed, keyDecoded, nextAfter, sameData } = require( "#item-diff" );
 const { editStatement, guardStatements, reviewStatement, staleStatement } = require( "#schema" );
 const { loadTargets } = require( "#targets" );
 const { FrozenVersionError, UnderReviewError, anomalyReplacement, editLogStatement, loadItems, rowStatements, rowsAfter } = require( "#versions" );
@@ -246,14 +246,22 @@ const edit = async ( db, store, versionId, edits, author ) => {
         const stored = await loadItems( db, versionId );
         const working = edited( versionId, version.kind, stored, edits, version.next_item_no );
         // Checked as it now stands, and its derived parts — conditions, bindings, a list's key type — folded back by key, so
-        // an unchanged one keeps its number and revision.
-        const { content } = decodeRows( version.kind, version.spec_id, version.number, working.rows );
-        const checked = checkContent( version.kind, content, await loadTargets( db, store, versionId ) );
-        const folded = diffRows( version.kind, working.rows, checked.content, working.next );
+        // an unchanged one keeps its number and revision. One decoding serves the check, the keys and the hash, each taken
+        // before the check sees the content so that nothing it does can move a key: CL011's rows, decoded three times, took
+        // 0.45 s of every edit (plan 9b, Task 4b).
+        const decoded = decodeRows( version.kind, version.spec_id, version.number, working.rows );
+        const keyed = keyDecoded( version.kind, decoded );
+        const unfolded = contentHash( version.kind, decoded.content );
+        const checked = checkContent( version.kind, decoded.content, await loadTargets( db, store, versionId ) );
+        const folded = diffKeyed( version.kind, keyed, working.rows, checked.content, working.next );
         const rows = rowsAfter( working.rows, folded );
         const change = changes( stored, rows, working.touched );
-        // Hashed as `storeContent` hashes, from the content the rows hold, so equal content hashes alike whatever its history.
-        const hash = encodeContent( version.kind, decodeContent( version.kind, version.spec_id, version.number, rows ) ).hash;
+        // Hashed as `storeContent` hashes, from the content the rows hold, so equal content hashes alike whatever its history:
+        // when the check folded nothing back, the rows hold what was decoded and hashed above.
+        const same = !folded.updates.length && !folded.inserts.length && !folded.deletes.length && !folded.moves.length;
+        let content = null;
+        const written = () => content || ( content = decodeContent( version.kind, version.spec_id, version.number, rows ) );
+        const hash = same ? unfolded : contentHash( version.kind, written() );
         try {
             await db.batch( [
                 ...guardStatements( versionId ),
@@ -280,7 +288,8 @@ const edit = async ( db, store, versionId, edits, author ) => {
             throw error;
         }
         // Every content write is followed by its own refresh, so one that loses to a later edit is made good by that edit's.
-        await refreshChangelog( db, versionId );
+        // It is given what was written, which it uses while the version still holds it, instead of reading it back.
+        await refreshWritten( db, versionId, { hash: hash, content: written } );
         return {
             revisions: Object.fromEntries( change.updates.map( ( row ) => [ row.item_no, row.revision ] ) ),
             inserted: working.inserted,
