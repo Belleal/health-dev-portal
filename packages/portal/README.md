@@ -79,7 +79,8 @@ It needs a database, a file store and a Redis.
 ## The studio
 
 The studio is the staff area, where the team gives people roles and sets the portal's settings and the environments'
-status (plan 9a; the editor's and the approver's screens follow). Its design is the staff-area design record,
+status (plan 9a), and where an editor uploads a workbook or a code list, corrects the changelog, submits, withdraws and
+resubmits, and settles conflicts (plan 9b; the approver's screens follow). Its design is the staff-area design record,
 `docs/superpowers/specs/2026-11-18-staff-area-design.md`.
 
 - **Address.** `/studio/`. No public page links to it or names it; staff reach it by the address.
@@ -93,8 +94,44 @@ status (plan 9a; the editor's and the approver's screens follow). Its design is 
   switched on. Without it every sign-in is refused: the studio records each sign-in (`recordSignIn`) in a table that
   does not exist yet.
 - **Roles.** `reader`, `editor`, `approver` and `admin`, as in the design record §10.1. An editor may be limited to named
-  specs. Roles are read on every request, so a change takes effect on the person's next one. Today only an admin has a
-  screen beyond the landing, which names the person and their roles.
+  specs. Roles are read on every request, so a change takes effect on the person's next one. Beyond the landing, which
+  names the person and their roles: an admin has People, Settings and Environment status; an editor has Upload,
+  Development and Releases; a reader and an approver read Development and Releases. A limited editor acts only on their
+  own specs, and on a release only when every spec in it is theirs. Settings records who changed the self-approval
+  setting, and when.
+- **Upload** (`/app/upload`). A module's or the rules' workbook (`.xlsx`), or one code list as a CSV or a one-sheet
+  workbook, into the chosen spec's development version, which it starts when there is none. **Check** reads the file and
+  says what it would change, writing nothing; **Load into development** sends the same file again and writes it. Load
+  waits for a check of that very file for that spec. The whole nomenclatures workbook is never offered or accepted, and
+  a version under review is not loaded over.
+  - **The route.** The file goes as raw bytes to the portal's own `POST /app/upload/:spec?step=check|load`, its name
+    percent-encoded in `X-Upload-Name`: the framework reads every service's body as JSON under 1 MiB, and has no file
+    upload (CA-598).
+  - **The CSV layout** is the portal's own download: UTF-8 with a BOM, CRLF line endings, and the header `key,
+    description_bg, description_en, display_bg, display_en, <the list's columns>, since, valid_until`. A list downloaded
+    from the public site and uploaded unchanged changes nothing. Columns are matched to the list's by title, and a new
+    one goes after the last. The file names no list, so check the spec the screen names before Load.
+  - **A code list's own fields stay:** its status, whether it is dynamic, its visibility, its remark and its English
+    name, and from a CSV also its Bulgarian name and notes. The file brings the entries and the columns. A workbook's
+    Change Notes sheet is not read.
+  - **A file that cannot be read whole** (a missing sheet or column, a key twice) is refused with what to mend, and
+    nothing is written. A blocking anomaly the content check finds is saved with the version, and stops it being
+    submitted.
+- **Upload limits.** A file of up to 35 MiB; a workbook's parts of up to 89.4 MiB once inflated; up to 40.3 s and 362 MB
+  of heap to read it, in a worker thread; and two uploads at once, the next refused with "try again shortly". Each was
+  measured on the largest real files (staff-area design §10). They are the service configuration's `upload` block
+  (`maxBytes`, `maxInflatedBytes`, `timeoutMs`, `maxMemoryMb`, `concurrent`), not environment variables: core's
+  start-instance reads the configuration from the JSON file `TI_INSTANCE_CONFIG` names, relative to this folder. A name
+  that is not a limit, or a value that is not a positive number, stops the start.
+- **Development** (`/app/development`) lists the development versions a person may see, with each one's anomalies,
+  conflicts and changelog. An editor of the spec corrects the changelog, all corrections in one save, and one made on an
+  entry that has changed since is refused with the entry as it is now. An editor submits versions as a release, with a
+  summary in both languages, and keeps the approved side or their own of each conflict.
+- **Releases** (`/app/releases`) lists the releases a person may see, those returned to them first. On a returned
+  release its editor resubmits it as a new round, or withdraws a version, which the screen asks about first. A release
+  left empty is abandoned.
+- **Not yet.** Anomaly messages are in English, as the importer writes them (HEL-55). The framework takes the CSRF token
+  from the query string too (CA-597), and some of its glass theme's text is below AA contrast (CA-594).
 - **Language.** Bulgarian first, with English: a session starts in Bulgarian, and `/language/en` switches it.
 - **Times** on staff screens are Sofia time, whatever zone the server runs in.
 - **With sign-in off.** An empty `TI_WEB_AUTH_METHODS`, or one whose methods are all dropped by the framework as
