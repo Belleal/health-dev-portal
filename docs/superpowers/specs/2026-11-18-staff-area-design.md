@@ -389,7 +389,11 @@ What needs this person, newest first, in sections that show only for their roles
   the reader drops. Stored, the content would hide the defect along with the row. So the upload is refused, with the
   anomalies that say what to mend. A blocking anomaly the content check finds is saved with the version instead, and
   stops it being submitted, as for any edit (record §5.3, §5.4). The workbook's Change Notes sheet is not read, so its
-  findings never block.
+  findings never block. Until that check is written, the version holds one blocking anomaly that says so, and cannot
+  be submitted *(plan 9b's final review; record §5.3)*.
+- **Text no database column can store is refused as not a file of this kind** *(plan 9b's final review)*: U+0000
+  anywhere in the file's text, and an item's key longer than 1,024 bytes. Each checked clean and was a 500 at Load on
+  PostgreSQL alone (record §10.1).
 - **A code list's CSV is the portal's own download layout** (Boris, 2026-11-20): UTF-8 with a BOM, CRLF line endings,
   every field quoted, and the header `key, description_bg, description_en, display_bg, display_en, <the list's
   columns>, since, valid_until`. A list downloaded from the public site and uploaded unchanged changes nothing.
@@ -418,6 +422,15 @@ What needs this person, newest first, in sections that show only for their roles
   written whole or not at all, and each correction names the revision of the entry it was made on. One made on an entry
   that has changed since, by another editor or by an upload, is refused, and the screen shows the entry as it is now
   (record §7.5). Every reader of the version sees each entry's category; only an editor of its spec changes it.
+
+  A long changelog comes a hundred entries at a time *(plan 9b's final review)*. A register update changes every entry
+  of a list, one changelog entry each: CL011's would be 39,005, each with a form for an editor, which one screen cannot
+  draw. The entries come in the changelog's own order, which is the order it is published in, never reordered. The
+  screen says how many it shows of how many, and how many of all lack a translation or are flagged to check; **Show
+  more** adds the next hundred after them, with focus on the first it adds. A correction is per entry shown, whatever
+  its page, and a save, or a conflict settled, reads again as many pages as were shown, so the entry just corrected
+  stays on the screen. An entry an editor added, which is about no item, is headed by its category and the start of its
+  text, and shows no empty Before and After.
 - **Submitting** is one or more development versions together, with a summary in both languages (`submitRelease`).
   - Whether a version can be submitted is the data layer's own check, never a copy of its rules: `submitRelease`'s for a
     version in no release, and `submitRound`'s for one in a returned release.
@@ -428,7 +441,8 @@ What needs this person, newest first, in sections that show only for their roles
 - **Withdrawing a version** asks first, in the page: the question names the version and says whether the release would
   be left empty. A release left empty is abandoned.
 - **The release screen** shows up to 200 changelog entries per version and round, and says how many it leaves out. Plan
-  9c, where the approver reviews on it, decides between paging and no cap *(plan 9b)*.
+  9c, where the approver reviews on it, decides between paging and no cap *(plan 9b)*. The editor loses nothing by the
+  cap: the Development screen shows the whole changelog, a page at a time.
 
 ### 6.4 Promote
 
@@ -570,4 +584,7 @@ As built *(plan 9b)*:
   They are the service configuration's `upload` block, each one it leaves out at the value above, and each is checked as
   the server is made, so a mistyped one stops the start. Record §10.1 says how each is enforced.
 - Page sizes, sorting within a queue section, and how much of a long changelog shows before "more".
+
+  The Development screen's changelog settled at a hundred entries before **Show more** *(plan 9b's final review)*: a page
+  a person reads through, which the screen draws at once. The release screen's cap stays at 200 until 9c.
 - How the test cache stand-in grows to hold sessions: the members the framework is measured to call, as it does now.

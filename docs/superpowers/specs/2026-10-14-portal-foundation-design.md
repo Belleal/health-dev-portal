@@ -680,6 +680,15 @@ As built for an upload in the studio, where a blocking anomaly is found decides 
   it holds every type that leaves the read content unusable.
 - **Found by the content check: saved with the version**, where it stops the version being submitted (§5.4, §7.4), as
   for an edit in the portal.
+- **Blocked until the check lands** *(plan 9b's final review)*. An upload, or a workbook through `hdp-migrate`, writes
+  its content in one batch and the check's anomalies in the next. Its content goes in with one blocking anomaly of the
+  data layer's own, `unchecked-content`, which the check replaces; the studio names it in the screen's language. A
+  submission or a round also refuses, in its own batch and under the version's lock, while any version of the round has
+  a blocking anomaly, and an upload's check refuses a version that went under review meanwhile. Without them, a
+  submission between the two batches found no anomaly at all, and one whose batch came after the check passed the stale
+  guard, which a check that folds nothing back leaves as it was: either way the version went under review with a
+  blocking anomaly. The public site never shows it: the public pages read no anomaly, and it is replaced before the
+  version can leave development. A carried change's check (§7.8) still lands on a version under review.
 - **The Change Notes sheet is not read on upload**: the changelog is the portal's (§7.5), and a development version has
   no number. So its findings never block an upload.
 
@@ -1626,7 +1635,8 @@ each; the rest is labelled example data.
   - **Refusals are label keys** (`studio.refused.*`), never an English sentence or a 500. An unknown `TypeError` stays a
     500, so a bug is never shown as a refusal a person could mend. A body that is not the documented shape is refused
     (422) before the data layer sees it. A whole number is bounded to PostgreSQL's `int4`, and a text holding U+0000,
-    which PostgreSQL's text cannot hold, is refused: each was a 500 on PostgreSQL alone (SQLSTATE 22003 and 22021).
+    which PostgreSQL's text cannot hold, is refused: each was a 500 on PostgreSQL alone (SQLSTATE 22003 and 22021). That
+    holds for a request's body; a file's own text is the importer's to refuse (below, "The read").
 - **Uploads are hostile input**, even from staff: size and decompression limits (an `.xlsx` is a zip), a parse
   timeout, formulas never evaluated. XSDs parsed with external entities disabled (XXE). A code-list file (§7.11) is an
   upload like any other.
@@ -1641,6 +1651,7 @@ each; the rest is labelled example data.
   | `timeoutMs` | 40,330 ms | by the importer, which stops its worker |
   | `maxMemoryMb` | 362 MB | by the worker's `resourceLimits` |
   | `concurrent` | 2 | by the route's gate |
+  | `MAX_KEY_BYTES` | 1,024 B (UTF-8) | by the importer, on each item's key as the model writes it; fixed, not configured |
 
   - **Where they are set.** They are the service configuration's `upload` block, not the environment's: core's
     start-instance reads that configuration from the file `TI_INSTANCE_CONFIG` names. Each is checked as the server is
@@ -1655,8 +1666,20 @@ each; the rest is labelled example data.
     go once it is read, before the load.
   - **The read.** The importer reads in a worker thread. A CSV is decoded as UTF-8 that fails on the first bad byte, so
     one exported in Windows-1251 is refused rather than written as mojibake, and is parsed to RFC 4180. An XML part that
-    declares a DOCTYPE is refused, so no external entity is ever resolved. Formulas are never evaluated: their cached
-    values are read.
+    declares a DOCTYPE is refused, so no external entity is ever resolved; a part is scanned when its name holds `.xml`,
+    `.rels` or `.vml` anywhere, as exceljs matches a part to parse it, so `sheet9.xml.x` is scanned too. Formulas are
+    never evaluated: their cached values are read.
+  - **Text no column can store** is refused as `format`, at Check as at Load, before anything is written *(plan 9b's
+    final review)*. The decoder takes byte 0x00 as text, and exceljs decodes a workbook's `_x0000_` into U+0000, which a
+    load then met as a 500 on PostgreSQL alone (SQLSTATE 22021) after a check that passed. So U+0000 anywhere in a CSV's
+    text, or in what a workbook reads as, is refused.
+  - **An item's key** is in two PostgreSQL indexes, `items_identity` and `changelog_difference`, and PostgreSQL refuses an
+    index row over 2,704 bytes (SQLSTATE 54000). Measured on 2026-11-22 through `loadUpload` in a scratch schema, with
+    incompressible text: an entry key of 2,638 ASCII bytes loaded, one of 2,639 failed `changelog_difference` ("index row
+    size 2712 exceeds btree version 4 maximum 2704"), each at three fresh tries, and a column's title failed at 2,640. A
+    key longer than `MAX_KEY_BYTES` (1,024 bytes of UTF-8, as the model writes it: `entry:<key>#1`, `column:<title>`,
+    `element:<message>:<path>#1`) is refused as `format`. The longest key of the published workbooks is 112 bytes, an
+    element of e-Examination 1.3.10.
 - NIS2 and the pre-launch penetration test: security events logged; Dependabot and CodeQL; secrets only in the
   deployment's secret store.
 
