@@ -1348,7 +1348,9 @@ portal applies the same difference to the spec's development version, if there i
 - Where the development version has not changed that identity since its base, the change is applied, and since its base
   now holds it, it adds nothing to the development changelog.
 - Where the development version has changed it too, the change is a **conflict**, which its editor resolves by choosing
-  one side or combining them *(design call)*. A version with an unresolved conflict cannot be submitted.
+  one side or combining them *(design call)*. A version with an unresolved conflict cannot be submitted. As built, only
+  keeping the approved side or keeping their own is offered, and "combined" waits for plan 10's editing screens; until
+  then an editor combines by uploading a workbook that holds the combined value and keeping their own *(plan 9b)*.
 - The development version's base becomes the version in implementation, with the change.
 
 ### 7.9 Generated files

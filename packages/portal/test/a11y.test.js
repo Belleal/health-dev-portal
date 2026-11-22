@@ -155,6 +155,9 @@ describe( "Accessibility, in Chromium", { skip: !SEEDED && "the portal's seed is
             // A screen is measured at rest. A refusal's toast fades in over 360 ms (the framework's toastIn), and measured while it did, its
             // text was blended into the page and read as below AA; shown, it is 7.26:1 and 5.78:1 on white (measured). So every animation that
             // ends is waited for first; one that repeats for ever would never be over, and is left running.
+            // Two things this does not measure. Only the daylight theme, the one the shell starts in: the glass theme's contrast is a known
+            // framework issue (CA-594), and the sweep never switches to it. And an element that fades out and is removed while this waits,
+            // which axe never sees.
             await staffPage.locator( "body" ).evaluate( ( body ) => Promise.all( body.ownerDocument.getAnimations()
                 .filter( ( animation ) => animation.effect !== null && animation.effect.getComputedTiming().iterations !== Infinity )
                 .map( ( animation ) => animation.finished.catch( () => {} ) ) ) );

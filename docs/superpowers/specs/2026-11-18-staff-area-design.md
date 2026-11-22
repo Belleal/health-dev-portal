@@ -273,12 +273,17 @@ the screen showed.
 ```text
 Sidebar (what a person sees depends on their roles)
   Опашка / Queue                 every role
-  Издания / Releases             every role
+  Издания / Releases             editor, reader, approver
+  Версии в разработка / Development versions   editor, reader, approver
   Качване / Upload a workbook    editor
   Хора / People                  admin
   Настройки / Settings           admin
   Състояние на средите / Environment status   admin
 ```
+
+As built (plan 9b): Releases and Development versions are an editor's, a reader's and an approver's, and Upload an
+editor's; a studio admin with no other role sees none of the three, and the server refuses them the screens too.
+Until plan 9c brings the queue, the first entry is Начало / Home, the landing every signed-in person has.
 
 ### 6.1 Queue (the home screen)
 

@@ -181,7 +181,8 @@ node --test packages/portal/test/a11y.test.js
 ```
 
 Without Chromium the test skips with a note; in CI (`CI` set and not `false`) it fails, as a missing seed does. CI
-installs it with `npx playwright install --with-deps chromium`. The file takes about a minute.
+installs it with `npx playwright install --with-deps chromium`. Run alone, the file takes about three minutes (3 min
+14 s measured in plan 9b: 107 s for the public pages, 82 s for the staff screens).
 
 `test/script.test.js` drives the portal's one script in the same Chromium, under the same rule when it is missing. It
 covers the "copy link" button, with and without a clipboard, and the button that copies an XSD or a sample's text.

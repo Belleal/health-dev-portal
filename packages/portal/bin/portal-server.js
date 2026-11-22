@@ -66,9 +66,11 @@ class PortalServer extends TiWebServer {
      * @constructor
      * @param {string} serviceDomainName The instance's name; start-instance gives the class file's, `portal-server`.
      * @param {Object} [serviceConfig] Merged over the portal's own, and then over the framework's defaults. Its `upload`
-     *     names the limits an upload is read under (`maxBytes`, `maxInflatedBytes`, `timeoutMs`, `maxMemoryMb`); each one
-     *     it leaves out is the importer's measured default.
-     * @throws {TypeError} For an upload limit that is not one, or not a positive number.
+     *     names the limits an upload is read under (`maxBytes`, `maxInflatedBytes`, `timeoutMs`, `maxMemoryMb`), each one
+     *     it leaves out the importer's measured default, and `concurrent`, how many uploads are read, checked or loaded at
+     *     once, 2 by default (`#studio/upload`).
+     * @throws {TypeError} For an upload limit that is not one, or not a positive number, a `concurrent` that is not a
+     *     whole number, or a `timeoutMs` longer than setTimeout keeps.
      */
     constructor( serviceDomainName, serviceConfig ) {
         super( serviceDomainName, {
