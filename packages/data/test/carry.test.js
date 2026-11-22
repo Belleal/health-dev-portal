@@ -232,6 +232,40 @@ eachDatabase( "Carry", ( db ) => {
         assert.equal( ( await listConflicts( db(), own ) ).length, 1 );
     } );
 
+    // Another editor keeps their own side between this choice's read and its write. The approved side's edit went in a batch of its own
+    // and only the conflict's delete was refused after it, so the item held the approved side under a log row saying the other side was
+    // kept, and the person who chose it was told it was settled already (Task 9's review, I2). The other choice is made deterministically,
+    // just before the first batch that writes the item.
+    it( "writes nothing for the approved side when the conflict is settled the other way just before its write", async () => {
+        const { own, conflict } = await conflicted( "e-raced" );
+        const lrnOf = async () => ( await loadItems( db(), own ) ).find( ( row ) => row.identity === "contents/lrn" );
+        const before = await lrnOf();
+        const mine = async () => ( await logOf( own ) ).filter( ( row ) => row.actor === BY_EDITOR.actor ).length;
+        const logged = await mine();
+        let fired = false;
+        const racing = new Proxy( db(), { get: ( target, name ) => {
+            if ( name !== "batch" ) {
+                return typeof target[ name ] === "function" ? target[ name ].bind( target ) : target[ name ];
+            }
+            return async ( statements ) => {
+                if ( !fired && statements.some( ( one ) => /^(INSERT INTO|DELETE FROM) items\b/.test( one.sql ) ) ) {
+                    fired = true;
+                    await resolveConflict( db(), store, conflict.id, { choose: "current", actor: "editor-two@example.test", now: NOW } );
+                }
+                return target.batch( statements );
+            };
+        } } );
+        await assert.rejects( resolveConflict( racing, store, conflict.id, { choose: "upstream", revision: conflict.revision, ...BY_EDITOR } ),
+            ( error ) => error instanceof RangeError && /^There is no conflict /.test( error.message ) );
+        assert.ok( fired, "the other choice landed first" );
+        const after = await lrnOf();
+        assert.deepEqual( [ after.data, after.revision ], [ before.data, before.revision ], "the item is as it was" );
+        assert.equal( await mine(), logged, "no edit-log row for the refused choice" );
+        const rows = await logOf( own );
+        assert.deepEqual( JSON.parse( rows[ rows.length - 1 ].edits ), { conflict: conflict.key, kept: "current" }, "the last row is the other editor's" );
+        assert.deepEqual( await listConflicts( db(), own ), [] );
+    } );
+
     // The studio holds a conflict's ID only, and must know its spec before it decides who may settle it (plan 9b, Task 9).
     it( "finds a conflict's version and spec by its ID, and nothing once it is settled", async () => {
         const { own, conflict } = await conflicted( "e-found" );

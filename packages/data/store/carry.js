@@ -19,7 +19,7 @@ const crypto = require( "node:crypto" );
 const { compareContents, itemKeys } = require( "@health-dev-portal/spec-model/differences" );
 const { STAGE } = require( "@health-dev-portal/spec-model/kinds" );
 const { ConstraintError } = require( "#database" );
-const { EditConflictError, applyEdits, authorOf, recheckVersion } = require( "#editing" );
+const { EditConflictError, applyEditsWith, authorOf, recheckVersion } = require( "#editing" );
 const { decodeContent, encodeContent } = require( "#items" );
 const { diffRows, keyRows, nextAfter } = require( "#item-diff" );
 const { guardStatements, reviewStatement, staleStatement } = require( "#schema" );
@@ -284,7 +284,8 @@ const editFor = async ( db, conflict, rows, chosen, seen ) => {
  * Settles a conflict by the editor's choice: the upstream data, or development's current data. The upstream choice is
  * applied as an edit (`applyEdits`) against the revision the editor saw, so it is checked and its changelog written like
  * any edit; keeping the current data changes no item, and the edit log records that it was kept, and by whom. The
- * conflict goes either way. Combining the two sides waits for the editing screens (plan 10).
+ * conflict goes either way, in the same batch as the choice's writes, so that a conflict settled meanwhile leaves
+ * nothing written. Combining the two sides waits for the editing screens (plan 10).
  *
  * @method
  * @param {import( "#definitions" ).Database} db
@@ -314,27 +315,38 @@ module.exports.resolveConflict = async ( db, store, conflictId, choice ) => {
     if ( choice.choose !== "upstream" && choice.choose !== "current" ) {
         throw new TypeError( `"${ choice.choose }" is not a choice: upstream and current are.` );
     }
-    // Whether an edit carries the choice into the edit log; the others are logged with the delete.
-    let applied = false;
+    // Settled meanwhile by another editor, the delete would land on nothing, and the choice's writes on a conflict no one chose.
+    const stillOpen = { sql: "INSERT INTO write_guards ( reason ) SELECT 'stale' WHERE NOT EXISTS ( SELECT 1 FROM conflicts WHERE id = ? )", params: [ conflictId ] };
+    const settled = { sql: "DELETE FROM conflicts WHERE id = ?", params: [ conflictId ] };
     if ( choice.choose === "upstream" ) {
         if ( choice.revision === undefined ) {
             throw new TypeError( "A choice names the revision of the development item it was made on, as listConflicts gave it." );
         }
         const edit = await editFor( db, conflict, await loadItems( db, conflict.version_id ), parsed( conflict.upstream_data ), choice.revision );
         if ( edit ) {
-            await applyEdits( db, store, conflict.version_id, [ edit ], author );
-            applied = true;
+            // The edit and the conflict's delete in one batch, its log row recording who chose. In two, another editor keeping their side
+            // between them let the edit land and only the delete fail: the item held the approved side under a log row saying the other was
+            // kept (Task 9's review, I2). A guard refused is tried again, and the check then names a conflict settled meanwhile.
+            await applyEditsWith( db, store, conflict.version_id, [ edit ], author, {
+                check: async () => {
+                    if ( !await db.get( "SELECT id FROM conflicts WHERE id = ?", [ conflictId ] ) ) {
+                        throw new RangeError( `There is no conflict ${ conflictId }.` );
+                    }
+                },
+                guards: [ stillOpen ],
+                statements: [ settled ]
+            } );
+            return;
         }
-        // Otherwise upstream removed an item development has since removed too: no edit to log, and the choice would go unrecorded.
+        // Otherwise upstream removed an item development has since removed too: no edit to log, so the choice is logged with the delete.
     }
     try {
         await db.batch( [ ...guardStatements( conflict.version_id ),
             // The conflict's version may have been submitted since the choice was read: its conflicts are the editor's to settle, not the approver's.
             reviewStatement( conflict.version_id ),
-            // Settled meanwhile by another editor, the delete would land on nothing and the log row below on a conflict no one chose.
-            { sql: "INSERT INTO write_guards ( reason ) SELECT 'stale' WHERE NOT EXISTS ( SELECT 1 FROM conflicts WHERE id = ? )", params: [ conflictId ] },
-            { sql: "DELETE FROM conflicts WHERE id = ?", params: [ conflictId ] },
-            ...( applied ? [] : [ editLogStatement( conflict.version_id, author, { conflict: conflict.item_key, kept: choice.choose } ) ] ) ] );
+            stillOpen,
+            settled,
+            editLogStatement( conflict.version_id, author, { conflict: conflict.item_key, kept: choice.choose } ) ] );
     } catch ( error ) {
         if ( error instanceof ConstraintError && error.constraint === "write_guard" ) {
             throw new FrozenVersionError( conflict.version_id );

@@ -224,9 +224,14 @@ const changes = ( stored, rows, touched ) => {
 const EDITED = Object.freeze( [ STAGE.DEVELOPMENT, STAGE.IMPLEMENTATION ] );
 
 // `author` is the person editing, or `null` for the portal's own recheck — which still runs on a version under review,
-// since approved changes reach it there (§7.4).
-const edit = async ( db, store, versionId, edits, author ) => {
+// since approved changes reach it there (§7.4). `along` is what another write must hold in the edit's own batch, or `null`
+// (`applyEditsWith`).
+const edit = async ( db, store, versionId, edits, author, along = null ) => {
     for ( let attempt = 1; attempt <= ATTEMPTS; attempt += 1 ) {
+        // Before each attempt: a guard of `along` that refused the last one is named here, by the check's own error.
+        if ( along !== null ) {
+            await along.check();
+        }
         // The hash is read before the rows: an edit landing between them makes this batch stale, and never lets it write
         // over rows newer than the hash it checks.
         const version = await db.get( `SELECT v.spec_id, v.number, v.stage, v.content_hash, v.next_item_no, s.kind, r.status AS release_status FROM versions v
@@ -269,10 +274,12 @@ const edit = async ( db, store, versionId, edits, author ) => {
                 ...( author ? [ reviewStatement( versionId ) ] : [] ),
                 staleStatement( versionId, version.content_hash, version.next_item_no ),
                 ...edits.filter( ( one ) => one.op !== "insert" ).map( ( one ) => editStatement( versionId, one.item, one.revision ) ),
+                ...( along === null ? [] : along.guards ),
                 ...rowStatements( versionId, change ),
                 ...anomalyReplacement( versionId, rows, checked.anomalies ),
                 { sql: "UPDATE versions SET content_hash = ?, next_item_no = ? WHERE id = ?", params: [ hash, nextAfter( working.next, folded ), versionId ] },
-                ...( author ? [ editLogStatement( versionId, author, edits ) ] : [] )
+                ...( author ? [ editLogStatement( versionId, author, edits ) ] : [] ),
+                ...( along === null ? [] : along.statements )
             ] );
         } catch ( error ) {
             if ( error instanceof ConstraintError && error.constraint === "write_guard" ) {
@@ -339,6 +346,27 @@ module.exports.authorOf = ( options ) => {
  * @public
  */
 module.exports.applyEdits = async ( db, store, versionId, edits, options ) => edit( db, store, versionId, edits, module.exports.authorOf( options ) );
+
+/**
+ * `applyEdits`, with another write the data layer makes that must commit or fail with the edit, in its one batch. `guards`
+ * go behind the edit's own guards, before anything is written, and `statements` after the edit's writes and its log row. A
+ * guard of `along` refuses with the `stale_guard` check, as the edit's stale guard does: the batch is then tried again, and
+ * `check`, which runs before every attempt, throws the error that names why it may not go ahead. For the data layer's own
+ * callers: resolving a conflict to the approved side writes the edit and the conflict's delete together (`resolveConflict`).
+ *
+ * @method
+ * @param {import( "#definitions" ).Database} db
+ * @param {import( "#definitions" ).FileStore} store
+ * @param {string} versionId
+ * @param {import( "#definitions" ).Edit[]} edits
+ * @param {{actor: string, now: Date}} options
+ * @param {{check: function(): Promise<void>, guards: import( "#definitions" ).Statement[], statements: import( "#definitions" ).Statement[]}} along
+ * @returns {Promise<import( "#definitions" ).EditResult>}
+ * @throws {Error} What `applyEdits` throws, and what `check` throws.
+ * @private
+ */
+module.exports.applyEditsWith = async ( db, store, versionId, edits, options, along ) => edit( db, store, versionId, edits, module.exports.authorOf( options ),
+    { check: along.check, guards: along.guards, statements: along.statements } );
 
 /**
  * Checks a development version as it stands and writes what the check gives: its derived parts and its anomalies. The
