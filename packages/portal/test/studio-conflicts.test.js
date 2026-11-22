@@ -50,19 +50,21 @@ describe( "A conflict as the screen shows it", () => {
         const shown = conflictOf( { id: "c1", version: "v1", key: "entry:7#1", revision: 3,
             base: { key: "7", since: "1.4.6", validUntil: null, description: { bg: "а", en: "a" }, values: [ "1", null ] },
             upstream: { key: "7", since: "1.4.6", validUntil: "1.5.34", description: { en: "a", bg: "а" }, values: [ "1", null ] },
-            current: { key: "7", since: "1.4.6", validUntil: null, description: { bg: "б", en: "a" }, values: [ "1", null ], display: "" } } );
+            // Development's value when the change came, which an upload has since replaced: neither choice acts on it, so it is not shown.
+            current: { key: "7", since: "1.4.6", validUntil: null, description: { bg: "в", en: "a" }, values: [ "1", null ] },
+            now: { key: "7", since: "1.4.6", validUntil: null, description: { bg: "б", en: "a" }, values: [ "1", null ], display: "" } } );
         assert.deepEqual( shown, { id: "c1", key: "entry:7#1", revision: 3, fields: [
-            { name: "validUntil", base: "null", upstream: "1.5.34", current: "null" },
+            { name: "validUntil", base: "null", upstream: "1.5.34", now: "null" },
             // The same fields in another order are the same value, and are written alike, so that they read alike.
-            { name: "description", base: "{\"bg\":\"а\",\"en\":\"a\"}", upstream: "{\"bg\":\"а\",\"en\":\"a\"}", current: "{\"bg\":\"б\",\"en\":\"a\"}" },
+            { name: "description", base: "{\"bg\":\"а\",\"en\":\"a\"}", upstream: "{\"bg\":\"а\",\"en\":\"a\"}", now: "{\"bg\":\"б\",\"en\":\"a\"}" },
             // An empty text would show as nothing at all.
-            { name: "display", base: null, upstream: null, current: "\"\"" }
+            { name: "display", base: null, upstream: null, now: "\"\"" }
         ] } );
         // Removed by the approved change, and by development too: every field it had is the base's alone.
-        assert.deepEqual( conflictOf( { id: "c2", version: "v1", key: "entry:8#1", revision: null, base: { key: "8", since: "1.0.0" }, upstream: null, current: null } ).fields,
-            [ { name: "key", base: "8", upstream: null, current: null }, { name: "since", base: "1.0.0", upstream: null, current: null } ] );
-        // The same fields on every side: it differs in where it sits, and no field is listed.
-        assert.deepEqual( conflictOf( { id: "c3", version: "v1", key: "element:P001:a#1", revision: 2, base: { a: 1 }, upstream: { a: 1 }, current: { a: 1 } } ).fields, [] );
+        assert.deepEqual( conflictOf( { id: "c2", version: "v1", key: "entry:8#1", revision: null, base: { key: "8", since: "1.0.0" }, upstream: null, current: { key: "8" }, now: null } ).fields,
+            [ { name: "key", base: "8", upstream: null, now: null }, { name: "since", base: "1.0.0", upstream: null, now: null } ] );
+        // The same fields on every side: no field is listed.
+        assert.deepEqual( conflictOf( { id: "c3", version: "v1", key: "element:P001:a#1", revision: 2, base: { a: 1 }, upstream: { a: 1 }, current: { a: 2 }, now: { a: 1 } } ).fields, [] );
     } );
 } );
 
@@ -154,9 +156,10 @@ describe( "Conflicts", { skip: !SEEDED && "build the seed first: npm run fixture
             // differs, and each side's value is its own.
             assert.deepEqual( one.fields.map( ( field ) => field.name ), [ "description" ], one.key );
             const [ field ] = one.fields;
-            assert.deepEqual( [ JSON.parse( field.base ), JSON.parse( field.upstream ), JSON.parse( field.current ) ],
+            // Nothing has changed the entry since the carry, so development's value now is still the one it had when the change came.
+            assert.deepEqual( [ JSON.parse( field.base ), JSON.parse( field.upstream ), JSON.parse( field.now ) ],
                 [ stored.base.description, stored.upstream.description, stored.current.description ], one.key );
-            assert.match( JSON.parse( field.current ).bg, /от разработката/ );
+            assert.match( JSON.parse( field.now ).bg, /от разработката/ );
             assert.match( JSON.parse( field.upstream ).en, /approved/ );
         }
         // The version says how many are open, and that they keep it from being submitted.
@@ -219,17 +222,31 @@ describe( "Conflicts", { skip: !SEEDED && "build the seed first: npm run fixture
     it( "a stale revision is refused", async () => {
         const made = await data( ( db, store ) => conflicted( db, store, "CL034" ) );
         const [ seen ] = ( await conflictsOf( made.version ) ).conflicts;
+        assert.doesNotMatch( JSON.stringify( seen ), /по-късно качване/ );
         // An upload lands after the screen read the conflict: the entry the choice is made on has changed since.
         await uploadedOver( "CL034" );
         const before = await snapshot( made.version );
         const refused = await refusalOf( await resolve( "editor", { conflict: seen.id, choose: "upstream", revision: seen.revision } ), 409, "studio.refused.stale", "stale" );
-        // The conflict as it is now, for the screen to show in place of the one the choice was made on.
+        // The conflict as it is now, for the screen to show in place of the one the choice was made on: the person's value is the upload's.
         assert.deepEqual( [ refused.conflict.id, refused.conflict.revision ], [ seen.id, seen.revision + 1 ] );
+        assert.match( JSON.parse( refused.conflict.fields.find( ( field ) => field.name === "description" ).now ).bg, /по-късно качване/, "the newer value is shown" );
         assert.deepEqual( asIs( refused.conflict ), ( await conflictsOf( made.version ) ).conflicts[ 0 ] );
         assert.equal( await snapshot( made.version ), before, "nothing written" );
-        // Chosen again, on what is shown now, it is settled.
+        // Chosen again, now that the uploaded value is shown, it is settled.
         await answerOf( await resolve( "editor", { conflict: seen.id, choose: "upstream", revision: refused.conflict.revision } ), "chosen again" );
         assert.deepEqual( ( await conflictsOf( made.version ) ).conflicts, [] );
+    } );
+
+    it( "an upload over a conflicted version shows its value as the person's, and keeping theirs keeps what was shown", async () => {
+        const made = await data( ( db, store ) => conflicted( db, store, "CL047" ) );
+        const [ before ] = ( await conflictsOf( made.version ) ).conflicts;
+        await uploadedOver( "CL047" );
+        const [ seen ] = ( await conflictsOf( made.version ) ).conflicts;
+        assert.equal( seen.revision, before.revision + 1 );
+        const description = seen.fields.find( ( field ) => field.name === "description" );
+        assert.match( JSON.parse( description.now ).bg, /по-късно качване/, "the person's value is the one the upload left" );
+        await answerOf( await resolve( "editor", { conflict: seen.id, choose: "current", revision: seen.revision } ), "kept mine" );
+        assert.deepEqual( ( await entryOf( made.version, made.conflicts[ 0 ].current.key ) ).description, JSON.parse( description.now ), "what was shown is what was kept" );
     } );
 
     it( "combined is refused until plan 10", async () => {
@@ -416,7 +433,7 @@ describe( "Conflicts", { skip: !SEEDED && "build the seed first: npm run fixture
                 }
                 // Each value labelled by its side, the field by its name.
                 const heads = await page.$$eval( "#ti-development-conflicts thead th", ( elements ) => elements.map( ( element ) => element.textContent.trim() ) );
-                assert.deepEqual( heads.slice( 0, 4 ), [ "Field", "Before the approved change", "The approved change", "Yours, when the approved change came" ] );
+                assert.deepEqual( heads.slice( 0, 4 ), [ "Field", "Before the approved change", "The approved change", "Yours, now" ] );
                 assert.match( section, /description/ );
                 assert.match( section, /от разработката/ );
                 assert.match( section, /A synthetic approved description/ );
@@ -497,13 +514,16 @@ describe( "Conflicts", { skip: !SEEDED && "build the seed first: npm run fixture
             const made = await data( ( db, store ) => conflicted( db, store, "CL045" ) );
             const { context: browserContext, page } = await opened( "editor", "CL045" );
             try {
+                assert.doesNotMatch( await textOf( page, "#ti-development-conflicts" ), /по-късно качване/ );
                 await uploadedOver( "CL045" );
                 const [ approved ] = await buttonsOf( page );
                 await page.click( `#${ approved.id }` );
                 await page.waitForFunction( () => document.querySelector( "#ti-development-status" ).textContent.includes( "changed after you opened it" ) );
                 await focused( page, `ti-development-conflict-${ made.conflicts[ 0 ].id }`, "on the conflict, as it is now" );
+                // Its newer state is what is shown: the person's value is the one the upload left.
+                assert.match( await textOf( page, "#ti-development-conflicts" ), /по-късно качване/ );
                 assert.equal( ( await conflictsOf( made.version ) ).conflicts.length, 1, "still open" );
-                // Chosen again on what is shown now, it is settled.
+                // Chosen again, now that the uploaded value is shown, it is settled.
                 await page.click( `#${ ( await buttonsOf( page ) )[ 0 ].id }` );
                 await page.waitForSelector( "#ti-development-conflicts", { state: "detached" } );
                 assert.deepEqual( ( await conflictsOf( made.version ) ).conflicts, [] );

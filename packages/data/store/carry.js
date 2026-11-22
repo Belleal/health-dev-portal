@@ -217,8 +217,9 @@ const parsed = ( json ) => json === null ? null : JSON.parse( json );
 const kindOf = async ( db, versionId ) => ( await db.get( "SELECT s.kind FROM versions v JOIN specs s ON s.id = v.spec_id WHERE v.id = ?", [ versionId ] ) ).kind;
 
 /**
- * A version's open conflicts, oldest first, each with the development item's revision now: the one a choice made on
- * what is shown is checked against.
+ * A version's open conflicts, oldest first, each with the development item as it is now, its data and its revision: the
+ * value both choices act on, and the revision a choice made on what is shown is checked against. `current` stays what
+ * development held when the change came, which nothing updates after.
  *
  * @method
  * @param {import( "#definitions" ).Database} db
@@ -235,7 +236,8 @@ module.exports.listConflicts = async ( db, versionId ) => {
     // Sorted here, never by SQL: the two databases order text differently (design record §3.2).
     return rows.sort( ( a, b ) => a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : a.item_key < b.item_key ? -1 : a.item_key > b.item_key ? 1 : 0 )
         .map( ( row ) => ( { id: row.id, version: row.version_id, key: row.item_key, base: parsed( row.base_data ), upstream: parsed( row.upstream_data ),
-            current: parsed( row.current_data ), revision: keyed.has( row.item_key ) ? keyed.get( row.item_key ).revision : null } ) );
+            current: parsed( row.current_data ), now: keyed.has( row.item_key ) ? parsed( keyed.get( row.item_key ).data ) : null,
+            revision: keyed.has( row.item_key ) ? keyed.get( row.item_key ).revision : null } ) );
 };
 
 /**

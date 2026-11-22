@@ -947,15 +947,15 @@
             categoryText: "",
             edited: false
         }, categories );
-        // A conflict as the section lists it: the item by its key, each field that differs with its value on each side, and its two choices,
-        // each named by the item, so that a column of "Keep mine" read apart from the list tells the items apart. A side that lacks the field
-        // says so in words, never by a blank cell.
+        // A conflict as the section lists it: the item by its key, each field that differs with its value on each side, the person's side being
+        // development's item as it is now, which both choices act on, and its two choices, each named by the item, so that a column of "Keep
+        // mine" read apart from the list tells the items apart. A side that lacks the field says so in words, never by a blank cell.
         const sideText = ( text ) => ( text === null || text === undefined ) ? label( "studio.development.conflict-absent", "(not there)" ) : String( text );
         const conflictRowOf = ( conflict ) => {
             const id = String( conflict.id );
             const key = String( conflict.key );
             const fields = ( Array.isArray( conflict.fields ) ? conflict.fields : [] ).map( ( field, index ) => ( { id: index, name: String( field.name ),
-                base: sideText( field.base ), upstream: sideText( field.upstream ), current: sideText( field.current ) } ) );
+                base: sideText( field.base ), upstream: sideText( field.upstream ), now: sideText( field.now ) } ) );
             return {
                 id: id,
                 key: key,

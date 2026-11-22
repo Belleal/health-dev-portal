@@ -174,7 +174,8 @@
             </section>
 
             <!-- Conflicts (design §6.5): where an approved change carried into this version met a change made here to the same item, one item
-                 each, with the fields that differ before the approved change, in it, and here when it came. Whoever reads the version reads
+                 each, with the fields that differ before the approved change, in it, and here now, which is what both choices act on: after
+                 an upload, the uploaded value. Whoever reads the version reads
                  them; an editor of its spec keeps one side of each, and /app/conflict-resolve checks the role and the spec again itself.
                  "Combined" is not offered: it waits for the editing screens (plan 10), and the hint says how to combine meanwhile. A choice
                  changes the changelog below, which is read again after it, so it waits until no correction is left unsaved. Every value
@@ -195,7 +196,7 @@
                                 <!-- Focus comes here after a choice settles the conflict before it, or when a refusal shows this one as it is now. -->
                                 <h3 x-bind:id="one.headingId" tabindex="-1" x-text="one.heading"></h3>
                                 <template x-if="one.noFields">
-                                    <p x-text-label="studio.development.conflict-same-fields">Its fields are the same on all three sides: it differs only in where it sits.</p>
+                                    <p x-text-label="studio.development.conflict-same-fields">Its fields are the same on all three sides.</p>
                                 </template>
                                 <!-- Its own scroll region: four columns of values do not fit a phone, and the panel clips what overflows it.
                                      Focusable, so that a keyboard scrolls it too. -->
@@ -207,7 +208,7 @@
                                                     <th scope="col" x-text-label="studio.development.conflict-field">Field</th>
                                                     <th scope="col" x-text-label="studio.development.conflict-base">Before the approved change</th>
                                                     <th scope="col" x-text-label="studio.development.conflict-upstream">The approved change</th>
-                                                    <th scope="col" x-text-label="studio.development.conflict-current">Yours, when the approved change came</th>
+                                                    <th scope="col" x-text-label="studio.development.conflict-now">Yours, now</th>
                                                 </tr>
                                             </thead>
                                             <tbody>
@@ -216,7 +217,7 @@
                                                         <th scope="row" x-text="field.name"></th>
                                                         <td x-text="field.base"></td>
                                                         <td x-text="field.upstream"></td>
-                                                        <td x-text="field.current"></td>
+                                                        <td x-text="field.now"></td>
                                                     </tr>
                                                 </template>
                                             </tbody>

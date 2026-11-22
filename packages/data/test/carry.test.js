@@ -266,6 +266,19 @@ eachDatabase( "Carry", ( db ) => {
         assert.deepEqual( await listConflicts( db(), own ), [] );
     } );
 
+    // `current` is development's item when the change came, and is never updated; both choices act on the item as it is now, whose
+    // revision a choice names. Shown `current` beside that revision, a screen offered a value neither choice acted on, and the approved
+    // side then overwrote an upload unseen (Task 9's review, I1).
+    it( "lists each conflict with the development item as it is now, beside its data when the change came", async () => {
+        const { own, conflict } = await conflicted( "e-now" );
+        assert.deepEqual( conflict.now, conflict.current, "nothing has changed it since" );
+        const lrn = ( await loadItems( db(), own ) ).find( ( row ) => row.identity === "contents/lrn" );
+        await applyEdits( db(), store, own, [ { op: "update", item: lrn.item_no, revision: lrn.revision,
+            data: { ...JSON.parse( lrn.data ), description: { bg: "по-късно", en: null } } } ], BY_EDITOR );
+        const [ again ] = await listConflicts( db(), own );
+        assert.deepEqual( [ again.current.description.bg, again.now.description.bg, again.revision ], [ "редактирано", "по-късно", lrn.revision + 1 ] );
+    } );
+
     // The studio holds a conflict's ID only, and must know its spec before it decides who may settle it (plan 9b, Task 9).
     it( "finds a conflict's version and spec by its ID, and nothing once it is settled", async () => {
         const { own, conflict } = await conflicted( "e-found" );

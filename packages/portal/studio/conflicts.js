@@ -43,7 +43,10 @@ const actorOf = ( session ) => ( session.studio && session.studio.key ) || "";
 // a crafted one is told why. Any other is refused here: the data layer names the choice in its sentence, and one with a quote in it made a
 // sentence `refusalOf` does not know, which was a 500.
 const CHOICES = Object.freeze( [ "upstream", "current", "combined" ] );
-const SIDES = Object.freeze( [ "base", "upstream", "current" ] );
+// The person's side is development's item as it is now, never the conflict's `current`, which is what development held when the change came
+// and is never updated: shown that, beside the revision now, the screen offered a value neither choice acted on, and after an upload "keep the
+// approved" overwrote the uploaded value unseen (Task 9's review, I1).
+const SIDES = Object.freeze( [ "base", "upstream", "now" ] );
 
 // A value written out with its object keys in one order: two sides that hold the same fields in another order hold the same value, and must
 // compare, and read, alike.
@@ -65,12 +68,13 @@ const underReview = ( release ) => release !== null && release.status === RELEAS
 
 /**
  * A conflict as the screen shows it: the item's key, the revision a choice is made against, and each of the item's own fields that is not
- * the same on all three sides, with its value on each side in one line. A side that lacks the field, or the whole item, has `null`. An item
- * whose fields are the same on every side differs only in where it sits, and lists none.
+ * the same on all three sides, with its value on each side in one line: before the approved change (`base`), after it (`upstream`), and in
+ * development now (`now`), which is what both choices act on. A side that lacks the field, or the whole item, has `null`. An item whose
+ * fields are the same on every side lists none.
  *
  * @method
  * @param {import( "@health-dev-portal/data/definitions" ).Conflict} conflict As `listConflicts` gives it.
- * @returns {{id: string, key: string, revision: (number|null), fields: Array<{name: string, base: (string|null), upstream: (string|null), current: (string|null)}>}}
+ * @returns {{id: string, key: string, revision: (number|null), fields: Array<{name: string, base: (string|null), upstream: (string|null), now: (string|null)}>}}
  *     The fields in the order the item first has them, from the base on.
  * @public
  */
@@ -90,8 +94,8 @@ module.exports.conflictOf = ( conflict ) => {
 
 /**
  * One development version's open conflicts, as its screen shows them, oldest first: each item's key and the fields that differ among the
- * value before the approved change, after it, and in development when it came. `editable` is whether this person may settle them now: an
- * editor of the spec, and the version not under review.
+ * value before the approved change, after it, and in development now. `editable` is whether this person may settle them now: an editor of
+ * the spec, and the version not under review.
  *
  * @method
  * @param {Object} db The portal's database.
@@ -138,7 +142,7 @@ const choiceBody = ( params ) => {
     return { conflict: params.conflict, choose: params.choose, revision: params.revision };
 };
 
-// The answer to a choice refused as stale: the conflict as it is now, with the revision its item has now, so that the screen shows it in place
+// The answer to a choice refused as stale: the conflict as it is now, with its item's data and revision now, so that the screen shows it in place
 // of the one the choice was made on; or, settled meanwhile, its ID and `gone`, since there is nothing left to show.
 const staleRefusal = async ( db, found ) => {
     const now = ( await listConflicts( db, found.version ) ).find( ( one ) => one.id === found.id );
