@@ -30,7 +30,7 @@ const { memoryStore } = require( "#files" );
 const { loadChangelog } = require( "#changelog" );
 const { applyEdits } = require( "#editing" );
 const { startDevelopment } = require( "#development" );
-const { carryChange, listConflicts, resolveConflict } = require( "#carry" );
+const { carryChange, findConflict, listConflicts, resolveConflict } = require( "#carry" );
 const { eachDatabase } = require( "./support/databases" );
 const { BY_EDITOR, NOW, putUnderReview } = require( "./support/lifecycle" );
 const { moduleVersion } = require( "./support/models" );
@@ -230,5 +230,14 @@ eachDatabase( "Carry", ( db ) => {
         await assert.rejects( resolveConflict( db(), store, conflict.id, { choose: "combined", data: { description: { bg: "x", en: null } }, revision: conflict.revision, ...BY_EDITOR } ),
             { name: "TypeError" } );
         assert.equal( ( await listConflicts( db(), own ) ).length, 1 );
+    } );
+
+    // The studio holds a conflict's ID only, and must know its spec before it decides who may settle it (plan 9b, Task 9).
+    it( "finds a conflict's version and spec by its ID, and nothing once it is settled", async () => {
+        const { own, conflict } = await conflicted( "e-found" );
+        assert.deepEqual( await findConflict( db(), conflict.id ), { id: conflict.id, version: own, spec: "e-found", key: conflict.key } );
+        await resolveConflict( db(), store, conflict.id, { choose: "current", ...BY_EDITOR } );
+        assert.equal( await findConflict( db(), conflict.id ), null );
+        assert.equal( await findConflict( db(), "no-such-conflict" ), null );
     } );
 } );

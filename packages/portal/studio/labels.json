@@ -92,7 +92,8 @@
             "conflict-combined": { "bg": "Съчетаването на двете страни на конфликт още не е възможно: изберете едната.", "en": "Combining the two sides of a conflict is not possible yet: choose one." },
             "conflict-choice": { "bg": "Изборът не е позволен: изберете страната на спецификацията или текущата.", "en": "That is not a choice: choose the specification's side or the current one." },
             "conflict-settled": { "bg": "Няма такъв конфликт или вече е разрешен.", "en": "There is no such conflict, or it was settled already." },
-            "conflict-no-place": { "bg": "Елементът няма къде да се върне във версията в разработка.", "en": "The item has nowhere to go back to in the development version." }
+            "conflict-no-place": { "bg": "Елементът няма къде да се върне във версията в разработка.", "en": "The item has nowhere to go back to in the development version." },
+            "bad-conflict-body": { "bg": "Изборът не е във вида, който екранът праща: конфликт, страната, която се запазва, и ревизията, с която е показан.", "en": "The choice is not in the form the screen sends: a conflict, the side to keep, and the revision it was shown with." }
         },
         "brand": {
             "title": { "bg": "НЗИС · студио", "en": "Health dev portal studio" },
@@ -297,7 +298,29 @@
             "summary-en": { "bg": "Резюме на английски", "en": "Summary in English" },
             "submit": { "bg": "Подай за преглед", "en": "Submit for review" },
             "submitting": { "bg": "Подаване…", "en": "Submitting…" },
-            "submit-refused": { "bg": "Подаването е отказано", "en": "The submission was refused" }
+            "submit-refused": { "bg": "Подаването е отказано", "en": "The submission was refused" },
+            "conflicts-title": { "bg": "Конфликти с одобрени промени", "en": "Conflicts with approved changes" },
+            "conflicts-hint": {
+                "bg": "Одобрена промяна стигна до тази версия там, където и тук бе променен същият елемент. За всеки елемент запазете одобреното или своето. За да съчетаете двете, качете работна книга със съчетаната стойност и запазете своето.",
+                "en": "An approved change reached this version where the same item had been changed here too. For each item, keep the approved or keep yours. To combine the two, upload a workbook that holds the combined value, then keep yours."
+            },
+            "conflicts-read-only": { "bg": "Можете да четете тези конфликти, но не и да ги разрешавате.", "en": "You can read these conflicts, not settle them." },
+            "conflicts-save-first": { "bg": "Запишете или откажете поправките си в списъка с промени първо: разрешаването на конфликт го променя.", "en": "Save or discard your corrections to the changelog first: settling a conflict changes it." },
+            "conflict-item": { "bg": "Елемент", "en": "Item" },
+            "conflict-field": { "bg": "Поле", "en": "Field" },
+            "conflict-base": { "bg": "Преди одобрената промяна", "en": "Before the approved change" },
+            "conflict-upstream": { "bg": "Одобрената промяна", "en": "The approved change" },
+            "conflict-current": { "bg": "Вашето, когато дойде одобрената промяна", "en": "Yours, when the approved change came" },
+            "conflict-absent": { "bg": "(няма го)", "en": "(not there)" },
+            "conflict-same-fields": { "bg": "Полетата му са еднакви и от трите страни: различава се само по мястото си.", "en": "Its fields are the same on all three sides: it differs only in where it sits." },
+            "keep-approved": { "bg": "Запази одобреното", "en": "Keep the approved" },
+            "keep-mine": { "bg": "Запази моето", "en": "Keep mine" },
+            "resolving": { "bg": "Разрешаване…", "en": "Settling…" },
+            "kept-approved": { "bg": "Запазено е одобреното за", "en": "Kept the approved for" },
+            "kept-mine": { "bg": "Запазено е вашето за", "en": "Kept yours for" },
+            "conflicts-none-left": { "bg": "Не остават конфликти.", "en": "No conflicts are left." },
+            "conflict-stale": { "bg": "Този конфликт се е променил, след като го отворихте: показано е новото му състояние. Изберете отново.", "en": "This conflict changed after you opened it: its newer state is shown. Choose again." },
+            "conflict-gone": { "bg": "Този конфликт вече е разрешен.", "en": "This conflict was settled already." }
         },
         "releases": {
             "eyebrow": { "bg": "Издания", "en": "Releases" },

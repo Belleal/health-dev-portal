@@ -886,7 +886,9 @@
      * Development: the development versions the person may see, and one version's anomalies and changelog. An editor of the
      * version's spec corrects the changelog's entries in place, and saves every correction in one request. A save refused as
      * stale gives the entry as it is now: the screen shows it in place of the one edited, says why, and keeps every other
-     * unsaved correction, so that nothing the person typed is lost to somebody else's save or an upload.
+     * unsaved correction, so that nothing the person typed is lost to somebody else's save or an upload. A version with open
+     * conflicts shows them in a section of their own (plan 9b, Task 9), where its spec's editor keeps the approved side or their
+     * own of each, one at a time; a choice refused as stale shows that conflict as it is now, in its place.
      *
      * @returns {Object}
      */
@@ -945,6 +947,31 @@
             categoryText: "",
             edited: false
         }, categories );
+        // A conflict as the section lists it: the item by its key, each field that differs with its value on each side, and its two choices,
+        // each named by the item, so that a column of "Keep mine" read apart from the list tells the items apart. A side that lacks the field
+        // says so in words, never by a blank cell.
+        const sideText = ( text ) => ( text === null || text === undefined ) ? label( "studio.development.conflict-absent", "(not there)" ) : String( text );
+        const conflictRowOf = ( conflict ) => {
+            const id = String( conflict.id );
+            const key = String( conflict.key );
+            const fields = ( Array.isArray( conflict.fields ) ? conflict.fields : [] ).map( ( field, index ) => ( { id: index, name: String( field.name ),
+                base: sideText( field.base ), upstream: sideText( field.upstream ), current: sideText( field.current ) } ) );
+            return {
+                id: id,
+                key: key,
+                // Sent back as it came: the data layer checks the approved side against it, `null` being an item development lacks.
+                revision: ( conflict.revision === null || conflict.revision === undefined ) ? null : Number( conflict.revision ),
+                heading: `${ label( "studio.development.conflict-item", "Item" ) }: ${ key }`,
+                headingId: `ti-development-conflict-${ id }`,
+                fields: fields,
+                hasFields: fields.length > 0,
+                noFields: fields.length === 0,
+                approvedId: `ti-development-keep-approved-${ id }`,
+                mineId: `ti-development-keep-mine-${ id }`,
+                approvedText: `${ label( "studio.development.keep-approved", "Keep the approved" ) }: ${ key }`,
+                mineText: `${ label( "studio.development.keep-mine", "Keep mine" ) }: ${ key }`
+            };
+        };
         return {
             busy: true,
             loaded: false,
@@ -986,6 +1013,9 @@
             warningsTitle: "",
             moreBlockingText: "",
             moreWarningsText: "",
+            // The open version's conflicts with approved changes, as `conflictRowOf` lays them out, and whether this person may settle them.
+            conflicts: [],
+            conflictsEditable: false,
 
             init() {
                 whenInitialized( this, () => this.load() );
@@ -1238,8 +1268,12 @@
                 } );
             },
 
-            // Back to the list. Corrections not saved are not dropped without being asked: the person saves or discards them first.
+            // Back to the list. Corrections not saved are not dropped without being asked: the person saves or discards them first. Not while a
+            // write is in flight: its answer reads the version again, and with none open that read failed and was reported as a failure.
             back() {
+                if ( this.saving ) {
+                    return undefined;
+                }
                 if ( this.isDirty() ) {
                     this.statusText = label( "studio.development.save-first", "Save or discard your corrections first." );
                     return undefined;
@@ -1247,19 +1281,120 @@
                 this.selected = "";
                 this.statusText = "";
                 this.entries = [];
+                this.layConflicts( null );
                 return this.load().then( () => this.focusOn( "ti-development-list-title" ) );
             },
 
+            // Reads the open version, and its conflicts when it has any, settled either way: a write holds its guard until both are in, so that
+            // the count, the submit line and the section say the same.
             read() {
                 this.reading = true;
                 return Alpine.store( "tiApplication" ).sendRequest( `/app/development-version?spec=${ encodeURIComponent( this.selected ) }` ).then( ( result ) => {
-                    this.lay( ( result && result.data && typeof result.data === "object" ) ? result.data : {} );
+                    const data = ( result && result.data && typeof result.data === "object" ) ? result.data : {};
+                    this.lay( data );
+                    return Number( data.conflicts || 0 ) > 0 ? this.readConflicts() : this.layConflicts( null );
+                } ).then( () => {
                     this.reading = false;
                 } ).catch( ( error ) => {
                     this.reading = false;
                     this.selected = "";
                     reportFailure( error );
                 } );
+            },
+
+            // The open version's conflicts. A failed read leaves the section out and says so, without closing the version.
+            readConflicts() {
+                return Alpine.store( "tiApplication" ).sendRequest( `/app/conflicts?version=${ encodeURIComponent( this.version ) }` ).then( ( result ) => {
+                    this.layConflicts( ( result && result.data && typeof result.data === "object" ) ? result.data : {} );
+                } ).catch( ( error ) => {
+                    this.layConflicts( null );
+                    reportFailure( error );
+                } );
+            },
+
+            layConflicts( data ) {
+                this.conflicts = ( data === null || !Array.isArray( data.conflicts ) ) ? [] : data.conflicts.map( conflictRowOf );
+                this.conflictsEditable = data !== null && data.editable === true;
+            },
+
+            hasConflicts() {
+                return this.conflicts.length > 0;
+            },
+
+            canResolve() {
+                return this.conflictsEditable;
+            },
+
+            isConflictsReadOnly() {
+                return !this.conflictsEditable;
+            },
+
+            // A choice changes the version's changelog, which is read again after it: a correction not saved yet would be lost with that read, so
+            // it is saved or discarded first. Text typed in the add form and not yet added survives a read of the same version (`lay`).
+            cannotResolve() {
+                return this.saving || this.hasChanges();
+            },
+
+            mustSaveFirst() {
+                return this.conflictsEditable && this.hasChanges();
+            },
+
+            // Puts focus where a settled conflict was: on the one that took its place, else the one before it, else, none being left, on the
+            // version's title (WCAG 2.4.3).
+            focusConflictAt( at ) {
+                const next = this.conflicts[ at ] || this.conflicts[ at - 1 ] || null;
+                this.focusOn( next === null ? "ti-development-version-title" : next.headingId );
+            },
+
+            // Settles one conflict by the side kept, once: the guard holds until the version and its conflicts are read again, so that the count
+            // and the submit line say what is left. "Combined" is never sent: the data layer refuses it until plan 10.
+            resolve( id, choose ) {
+                const at = this.conflicts.findIndex( ( one ) => one.id === id );
+                if ( this.cannotResolve() || !this.conflictsEditable || at < 0 || ( choose !== "upstream" && choose !== "current" ) ) {
+                    return;
+                }
+                const one = this.conflicts[ at ];
+                this.saving = true;
+                this.statusText = label( "studio.development.resolving", "Settling…" );
+                Alpine.store( "tiApplication" ).sendRequest( "/app/conflict-resolve", "POST", { conflict: one.id, choose: choose, revision: one.revision } )
+                    .then( () => this.read().then( () => {
+                        const kept = choose === "upstream" ? label( "studio.development.kept-approved", "Kept the approved for" ) : label( "studio.development.kept-mine", "Kept yours for" );
+                        const left = this.conflicts.length === 0 ? ` ${ label( "studio.development.conflicts-none-left", "No conflicts are left." ) }` : "";
+                        this.statusText = `${ kept } ${ one.key }.${ left }`;
+                        this.focusConflictAt( at );
+                    } ) )
+                    .catch( ( error ) => this.refusedChoice( error, at ) )
+                    .finally( () => {
+                        this.saving = false;
+                    } );
+            },
+
+            // A choice refused. Made on an item that has changed since, it carries the conflict as it is now, which is shown in its place with focus
+            // on it, to be chosen again; settled meanwhile, the version and its conflicts are read again. Any other refusal is the framework's
+            // notification, and its reason in the status line, with focus on the section.
+            refusedChoice( error, at ) {
+                const data = error && error.exception && error.exception.data;
+                const stale = data && data.details === "studio.refused.stale" && data.conflict !== undefined && data.conflict !== null;
+                if ( stale && typeof data.conflict === "object" ) {
+                    const index = this.conflicts.findIndex( ( row ) => row.id === String( data.conflict.id ) );
+                    if ( index >= 0 ) {
+                        this.conflicts[ index ] = conflictRowOf( data.conflict );
+                        this.statusText = label( "studio.development.conflict-stale", "This conflict changed after you opened it: its newer state is shown. Choose again." );
+                        this.focusOn( this.conflicts[ index ].headingId );
+                        return undefined;
+                    }
+                }
+                if ( stale || ( data && data.details === "studio.refused.conflict-settled" ) ) {
+                    return this.read().then( () => {
+                        this.statusText = label( "studio.development.conflict-gone", "This conflict was settled already." );
+                        this.focusConflictAt( at );
+                    } );
+                }
+                const formatted = Alpine.store( "tiApplication" ).formatException( error );
+                this.statusText = String( formatted.details || formatted.message || "" );
+                reportFailure( error );
+                this.focusOn( this.hasConflicts() ? "ti-development-conflicts-title" : "ti-development-version-title" );
+                return undefined;
             },
 
             // Lays out one version: the facts above its changelog, the anomalies blocking first, and a row for each entry.

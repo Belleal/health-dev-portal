@@ -19,8 +19,9 @@
  * Accessibility in real Chromium (plan 8a, Task 9; design record §8.5, EN 301 549): every kind of page, in both languages
  * where it has two, is opened in a browser and checked by axe against WCAG 2.1 A and AA. A rule is never switched off and
  * no element is excluded: a violation is fixed in the page or the stylesheet that has it. The studio's staff screens are
- * checked signed in, in both languages (plan 9a, Task 7); Upload as an editor, also after a check, and Development, also with a changelog open and
- * with a submission refused; Releases, and a returned release, also with a withdrawal's question open (plan 9b).
+ * checked signed in, in both languages (plan 9a, Task 7); Upload as an editor, also after a check, and Development, also with a changelog open,
+ * with a submission refused and with a version's conflicts open; Releases, and a returned release, also with a withdrawal's question open
+ * (plan 9b).
  */
 
 const { after, before, describe, it } = require( "node:test" );
@@ -29,7 +30,7 @@ const assert = require( "node:assert/strict" );
 const { IN_CI, SEED, SEEDED, get, seedContent, startPortal } = require( "./support/server" );
 const { grant, signIn } = require( "./support/staff" );
 const { elementOf, pagesToCheck } = require( "./support/pages" );
-const { returnedRelease, withPortalData } = require( "./support/rounds" );
+const { conflicted, returnedRelease, withPortalData } = require( "./support/rounds" );
 const { openDatabase } = require( "@health-dev-portal/data/database" );
 const { addMaintenance, setStatus } = require( "@health-dev-portal/data/status" );
 const { EVERY_SPEC, ROLE } = require( "@health-dev-portal/data/staff" );
@@ -125,6 +126,9 @@ describe( "Accessibility, in Chromium", { skip: !SEEDED && "the portal's seed is
         // A release the approver returned with comments, so that the release screen is drawn with its versions, its history and the editor's
         // actions (plan 9b, Task 8).
         const { release: returnedId } = await withPortalData( portal, ( db, store ) => returnedRelease( db, store, [ "CL021" ] ) );
+        // A development version an approved change reached where it had changed the same entries, so that the Development screen is drawn
+        // with its conflicts and the editor's two choices on each (plan 9b, Task 9).
+        await withPortalData( portal, ( db, store ) => conflicted( db, store, "CL030", { items: 2 } ) );
         const people = [ [ "admin", [ "/studio/", "/app/people", "/app/settings", "/app/environment-status" ] ],
             [ "editor", [ "/app/upload", "/app/development", "/app/releases", `/app/release?id=${ returnedId }` ] ], [ "nobody", [ "/studio/" ] ] ];
         const found = [];
@@ -177,10 +181,18 @@ describe( "Accessibility, in Chromium", { skip: !SEEDED && "the portal's seed is
                     }
                     // Development once more with a version's changelog open: its anomalies, its form and its marks (plan 9b).
                     if ( address === "/app/development" ) {
-                        await staffPage.click( "#ti-development-list tbody button" );
+                        // The rules' version by name: the conflicted list's comes first in the list now.
+                        await staffPage.click( "#ti-development-list button[data-spec=\"rules\"]" );
                         await staffPage.waitForSelector( "#ti-development-entries textarea" );
                         await staffPage.waitForLoadState( "networkidle" );
                         await analyse( staffPage, `${ username } ${ language } ${ address } (a changelog open)` );
+                        // And the conflicted list's, with its conflicts drawn (plan 9b, Task 9).
+                        await staffPage.goto( requested );
+                        await staffPage.waitForSelector( "#ti-development-list button[data-spec=\"CL030\"]" );
+                        await staffPage.click( "#ti-development-list button[data-spec=\"CL030\"]" );
+                        await staffPage.waitForSelector( "#ti-development-conflicts li" );
+                        await staffPage.waitForLoadState( "networkidle" );
+                        await analyse( staffPage, `${ username } ${ language } ${ address } (conflicts open)` );
                         // And once more with a submission refused, its reasons listed: the rules' version gains a blocking anomaly after the
                         // screen offered it, and is refused for it (plan 9b, Task 8).
                         await staffPage.goto( requested );

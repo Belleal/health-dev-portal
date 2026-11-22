@@ -238,6 +238,22 @@ module.exports.listConflicts = async ( db, versionId ) => {
             current: parsed( row.current_data ), revision: keyed.has( row.item_key ) ? keyed.get( row.item_key ).revision : null } ) );
 };
 
+/**
+ * The development version, and its spec, that a conflict is on: what a caller holding only the conflict's ID must know before it
+ * decides who may settle it (plan 9b, Task 9). One read by the conflict's key, never the version's items.
+ *
+ * @method
+ * @param {import( "#definitions" ).Database} db
+ * @param {string} conflictId
+ * @returns {Promise<{id: string, version: string, spec: string, key: string}|null>} `null` when there is no such conflict, a settled one
+ *     included.
+ * @public
+ */
+module.exports.findConflict = async ( db, conflictId ) => {
+    const row = await db.get( "SELECT c.id, c.version_id, c.item_key, v.spec_id FROM conflicts c JOIN versions v ON v.id = c.version_id WHERE c.id = ?", [ conflictId ] );
+    return row ? { id: row.id, version: row.version_id, spec: row.spec_id, key: row.item_key } : null;
+};
+
 // The edit that makes the development item hold the chosen data, made against the revision the editor saw: against the
 // one at the moment of resolving, an edit made since was overwritten unseen (final review, I6). An item development no
 // longer has goes back where its base has it.

@@ -1,9 +1,10 @@
 <!--
     Development (editors, readers and approvers, plan 9b): the development versions a person may see, and one version's
-    anomalies and changelog. An editor of the version's spec corrects the changelog's texts, category and dropped marks in
-    place and saves them in one request, and submits the versions they may submit as one release. The fragment's roles gate
-    this HTML; /app/development, /app/development-version, /app/changelog-save and /app/release-submit check the role, and the
-    spec, again themselves. Alpine runs in CSP mode, so tiStudioDevelopment
+    anomalies, conflicts and changelog. An editor of the version's spec corrects the changelog's texts, category and dropped
+    marks in place and saves them in one request, keeps one side of each conflict, and submits the versions they may submit as
+    one release. The fragment's roles gate this HTML; /app/development, /app/development-version, /app/conflicts,
+    /app/changelog-save, /app/conflict-resolve and /app/release-submit check the role, and the spec, again themselves. Alpine
+    runs in CSP mode, so tiStudioDevelopment
     shapes every line and does every comparison; the template reads plain properties and calls its methods. Every value is
     shown by x-text, never as markup: a change's text and an anomaly's message come from uploads. A state is said in words
     (a mark beside the entry), never by colour alone (WCAG 1.4.1).
@@ -58,7 +59,7 @@
                                     <td x-text="one.anomaliesText"></td>
                                     <td x-text="one.uploadText"></td>
                                     <td>
-                                        <button type="button" class="ti-btn sm" x-bind:aria-label="one.openText" x-bind:disabled="isSaving()" @click="open( one.spec )" x-text-label="studio.development.open">Open</button>
+                                        <button type="button" class="ti-btn sm" x-bind:data-spec="one.spec" x-bind:aria-label="one.openText" x-bind:disabled="isSaving()" @click="open( one.spec )" x-text-label="studio.development.open">Open</button>
                                     </td>
                                 </tr>
                             </template>
@@ -119,7 +120,7 @@
     <template x-if="showsDetail()">
         <div id="ti-development-version" x-bind:aria-busy="reading">
             <div>
-                <button type="button" id="ti-development-back" class="ti-btn" @click="back()" x-text-label="studio.development.back">All development versions</button>
+                <button type="button" id="ti-development-back" class="ti-btn" x-bind:disabled="isSaving()" @click="back()" x-text-label="studio.development.back">All development versions</button>
             </div>
 
             <section class="ti-panel" aria-labelledby="ti-development-version-title">
@@ -171,6 +172,68 @@
                     </div>
                 </template>
             </section>
+
+            <!-- Conflicts (design §6.5): where an approved change carried into this version met a change made here to the same item, one item
+                 each, with the fields that differ before the approved change, in it, and here when it came. Whoever reads the version reads
+                 them; an editor of its spec keeps one side of each, and /app/conflict-resolve checks the role and the spec again itself.
+                 "Combined" is not offered: it waits for the editing screens (plan 10), and the hint says how to combine meanwhile. A choice
+                 changes the changelog below, which is read again after it, so it waits until no correction is left unsaved. Every value
+                 comes from an upload and is shown by x-text. -->
+            <template x-if="hasConflicts()">
+                <section id="ti-development-conflicts" class="ti-panel" aria-labelledby="ti-development-conflicts-title">
+                    <h2 id="ti-development-conflicts-title" tabindex="-1" x-text-label="studio.development.conflicts-title">Conflicts with approved changes</h2>
+                    <p x-text-label="studio.development.conflicts-hint">An approved change reached this version where the same item had been changed here too. For each item, keep the approved or keep yours. To combine the two, upload a workbook that holds the combined value, then keep yours.</p>
+                    <template x-if="isConflictsReadOnly()">
+                        <p id="ti-development-conflicts-read-only" x-text-label="studio.development.conflicts-read-only">You can read these conflicts, not settle them.</p>
+                    </template>
+                    <template x-if="mustSaveFirst()">
+                        <p id="ti-development-conflicts-save-first" x-text-label="studio.development.conflicts-save-first">Save or discard your corrections to the changelog first: settling a conflict changes it.</p>
+                    </template>
+                    <ol id="ti-development-conflict-list">
+                        <template x-for="one in conflicts" x-bind:key="one.id">
+                            <li class="ti-development-conflict">
+                                <!-- Focus comes here after a choice settles the conflict before it, or when a refusal shows this one as it is now. -->
+                                <h3 x-bind:id="one.headingId" tabindex="-1" x-text="one.heading"></h3>
+                                <template x-if="one.noFields">
+                                    <p x-text-label="studio.development.conflict-same-fields">Its fields are the same on all three sides: it differs only in where it sits.</p>
+                                </template>
+                                <!-- Its own scroll region: four columns of values do not fit a phone, and the panel clips what overflows it.
+                                     Focusable, so that a keyboard scrolls it too. -->
+                                <template x-if="one.hasFields">
+                                    <div class="ti-development-conflict-values" role="region" tabindex="0" x-bind:aria-labelledby="one.headingId">
+                                        <table class="ti-table" x-bind:aria-labelledby="one.headingId">
+                                            <thead>
+                                                <tr>
+                                                    <th scope="col" x-text-label="studio.development.conflict-field">Field</th>
+                                                    <th scope="col" x-text-label="studio.development.conflict-base">Before the approved change</th>
+                                                    <th scope="col" x-text-label="studio.development.conflict-upstream">The approved change</th>
+                                                    <th scope="col" x-text-label="studio.development.conflict-current">Yours, when the approved change came</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody>
+                                                <template x-for="field in one.fields" x-bind:key="field.id">
+                                                    <tr>
+                                                        <th scope="row" x-text="field.name"></th>
+                                                        <td x-text="field.base"></td>
+                                                        <td x-text="field.upstream"></td>
+                                                        <td x-text="field.current"></td>
+                                                    </tr>
+                                                </template>
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                </template>
+                                <template x-if="canResolve()">
+                                    <div>
+                                        <button type="button" class="ti-btn" x-bind:id="one.approvedId" x-bind:aria-label="one.approvedText" x-bind:disabled="cannotResolve()" @click="resolve( one.id, 'upstream' )" x-text-label="studio.development.keep-approved">Keep the approved</button>
+                                        <button type="button" class="ti-btn" x-bind:id="one.mineId" x-bind:aria-label="one.mineText" x-bind:disabled="cannotResolve()" @click="resolve( one.id, 'current' )" x-text-label="studio.development.keep-mine">Keep mine</button>
+                                    </div>
+                                </template>
+                            </li>
+                        </template>
+                    </ol>
+                </section>
+            </template>
 
             <section class="ti-panel" aria-labelledby="ti-development-changelog-title">
                 <h2 id="ti-development-changelog-title" x-text-label="studio.development.changelog">Changelog</h2>

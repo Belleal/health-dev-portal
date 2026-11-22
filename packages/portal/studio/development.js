@@ -44,7 +44,17 @@ const isText = ( value ) => value === null || isClean( value );
 // The largest value of the revision column on PostgreSQL (int4). A revision beyond it is no revision of any entry, and the database
 // would refuse the save's guard with an error of its own, a 500, where SQLite answers it as stale: refused here, the same on both.
 const MAX_REVISION = 2147483647;
-const isRevision = ( value ) => Number.isInteger( value ) && value >= 1 && value <= MAX_REVISION;
+
+/**
+ * Whether a value is a revision a body may name: a whole number from 1 to the largest the revision columns hold on PostgreSQL (int4). A
+ * changelog entry's and an item's revisions are both such columns, so the changelog's save and a conflict's choice check alike.
+ *
+ * @method
+ * @param {*} value
+ * @returns {boolean}
+ * @public
+ */
+const isRevision = module.exports.isRevision = ( value ) => Number.isInteger( value ) && value >= 1 && value <= MAX_REVISION;
 const isBlank = ( value ) => typeof value !== "string" || value.trim() === "";
 
 /**

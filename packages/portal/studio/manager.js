@@ -27,6 +27,7 @@ require( "#studio/labels" );
 const logger = require( "@ti-engine/core/logger" );
 const TiWebAppManager = require( "@ti-engine/web-framework/web-application" );
 const context = require( "#studio/context" );
+const { conflictsView, settleConflict } = require( "#studio/conflicts" );
 const { developmentVersionView, developmentView, saveChangelog } = require( "#studio/development" );
 const { announceWindow, changeStatus, environmentView, withdrawWindow } = require( "#studio/environment" );
 const { changeGrants, peopleView } = require( "#studio/people" );
@@ -61,7 +62,8 @@ class StudioManager extends TiWebAppManager {
         // Gates the HTML only: `releases`, `release` and the editor's services on them check the role, and the release's specs, themselves.
         this.addFragment( "releases", { title: "Releases", path: "fragments/frame-releases.html", roles: READER_ROLES } );
         this.addFragment( "release", { title: "Release", path: "fragments/frame-release.html", roles: READER_ROLES } );
-        // Gates the HTML only: `development`, `development-version` and `changelog-save` check the role, and the spec, themselves.
+        // Gates the HTML only: `development`, `development-version`, `conflicts`, `changelog-save` and `conflict-resolve` check the role, and the
+        // spec, themselves.
         this.addFragment( "development", { title: "Development", path: "fragments/frame-development.html", roles: READER_ROLES } );
         // Gates the HTML only: `upload-specs` and the upload route check the role, and the editor's specs, themselves.
         this.addFragment( "upload", { title: "Upload", path: "fragments/frame-upload.html", roles: [ SESSION_ROLE.editor ] } );
@@ -103,8 +105,8 @@ class StudioManager extends TiWebAppManager {
 
     /**
      * Answers the studio's own views and the framework's: `studio-home` is the landing screen's data, `upload-specs` the
-     * Upload screen's, `development` and `development-version` the Development screen's, `releases` the Releases screen's and
-     * `release` (`?id=`) one release's, and `config` is the framework's
+     * Upload screen's, `development`, `development-version` and `conflicts` (`?version=`) the Development screen's, `releases` the
+     * Releases screen's and `release` (`?id=`) one release's, and `config` is the framework's
      * answer with a `studio` block that says whether the person is an admin, an editor or a reader of development versions,
      * which the sidebar reads to show their entries. Every other view is the framework's.
      *
@@ -139,6 +141,9 @@ class StudioManager extends TiWebAppManager {
         if ( view === "development-version" ) {
             return developmentVersionView( context.instance.db, session, options.query && options.query.spec, options.language );
         }
+        if ( view === "conflicts" ) {
+            return conflictsView( context.instance.db, session, options.query && options.query.version );
+        }
         if ( view === "releases" ) {
             return releasesView( context.instance.db, session, options.language );
         }
@@ -165,8 +170,9 @@ class StudioManager extends TiWebAppManager {
     /**
      * Answers the studio's own services: `people-grants` replaces what one person holds, `settings-save` the self-approval setting, and
      * `status-set`, `maintenance-add` and `maintenance-cancel` the environments' status, `changelog-save` the corrections to a
-     * development version's changelog, `release-submit` a new release, `release-resubmit` a returned release's next round, and
-     * `version-withdraw` a version out of its release. Every other service is the framework's.
+     * development version's changelog, `conflict-resolve` the side an editor keeps of a conflict, `release-submit` a new release,
+     * `release-resubmit` a returned release's next round, and `version-withdraw` a version out of its release. Every other service is
+     * the framework's.
      *
      * @method
      * @param {Object} session
@@ -184,6 +190,11 @@ class StudioManager extends TiWebAppManager {
         // Checks the editor role, and the version's spec, itself.
         if ( service === "changelog-save" ) {
             await saveChangelog( context.instance.db, session, params );
+            return {};
+        }
+        // Checks the editor role, and the conflict's spec, itself.
+        if ( service === "conflict-resolve" ) {
+            await settleConflict( context.instance.db, context.instance.store, session, params );
             return {};
         }
         // Each checks the editor role, and every spec of the release it acts on, itself; each answers what the screen goes on with.
