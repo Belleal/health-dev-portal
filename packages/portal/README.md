@@ -98,7 +98,9 @@ resubmits, and settles conflicts (plan 9b; the approver's screens follow). Its d
     studio saves a correction against, and the history of each setting (`setting_changes`). The public site needs it too:
     a spec's changelog page and its comparison read every entry with its revision, and answer 500 without the column
     (measured on a copy of the seed without it: `/bg/changes/e-prescription` and `/en/changes/CL008` answered 500, the spec
-    pages and the changes index 200; after `hdp-migrate`, all 200).
+    pages and the changes index 200; after `hdp-migrate`, all 200). So do a module version's fixed files that are not made
+    yet: a message's schema and sample tab, and a version's zip, model and XML downloads, which read the changelog
+    (`publishedChangelog`) to make the file on the first request.
 - **Roles.** `reader`, `editor`, `approver` and `admin`, as in the design record §10.1. An editor may be limited to named
   specs. Roles are read on every request, so a change takes effect on the person's next one. Beyond the landing, which
   names the person and their roles: an admin has People, Settings and Environment status; an editor has Upload,

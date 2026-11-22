@@ -680,8 +680,9 @@ As built for an upload in the studio, where a blocking anomaly is found decides 
   it holds every type that leaves the read content unusable.
 - **Found by the content check: saved with the version**, where it stops the version being submitted (§5.4, §7.4), as
   for an edit in the portal.
-- **Blocked until the check lands** *(plan 9b's final review)*. An upload, or a workbook through `hdp-migrate`, writes
-  its content in one batch and the check's anomalies in the next. Its content goes in with one blocking anomaly of the
+- **Blocked until the check lands** *(plan 9b's final review)*. An upload writes
+  its content in one batch and the check's anomalies in the next. `hdp-migrate` writes a development version and its
+  anomalies in one `storeVersion` call, so a workbook has no gap between them. Its content goes in with one blocking anomaly of the
   data layer's own, `unchecked-content`, which the check replaces; the studio names it in the screen's language. A
   submission or a round also refuses, in its own batch and under the version's lock, while any version of the round has
   a blocking anomaly, and an upload's check refuses a version that went under review meanwhile. Without them, a
@@ -1678,7 +1679,10 @@ each; the rest is labelled example data.
     incompressible text: an entry key of 2,638 ASCII bytes loaded, one of 2,639 failed `changelog_difference` ("index row
     size 2712 exceeds btree version 4 maximum 2704"), each at three fresh tries, and a column's title failed at 2,640. A
     key longer than `MAX_KEY_BYTES` (1,024 bytes of UTF-8, as the model writes it: `entry:<key>#1`, `column:<title>`,
-    `element:<message>:<path>#1`) is refused as `format`. The longest key of the published workbooks is 112 bytes, an
+    `element:<code>:<identity>#n`, or `element:<parent key>@<position>` for an element without an identity) is refused as
+    `format`. That bound is on item keys. A derived binding's identity (`message element condition`, in `item-diff.js`) is
+    longer than any key: at most about 2,029 bytes, an element key's code and identity plus a condition ID, which is
+    nearer 75 % than 40 % of the 2,704-byte row, and still under it. The longest key of the published workbooks is 112 bytes, an
     element of e-Examination 1.3.10.
 - NIS2 and the pre-launch penetration test: security events logged; Dependabot and CodeQL; secrets only in the
   deployment's secret store.

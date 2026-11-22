@@ -124,7 +124,7 @@ module.exports.DEFAULT_LIMITS = Object.freeze( {
 
 /**
  * The longest an item's key may be, in UTF-8 bytes, as the model writes it (`itemKeys`: `entry:<key>#1`, `column:<title>`,
- * `element:<message>:<path>#1`, `rule:<id>`): a file with a longer one is refused as `format`. PostgreSQL refuses an index row
+ * `element:<code>:<identity>#n`, or `element:<parent key>@<position>` for an element without an identity, `rule:<id>`): a file with a longer one is refused as `format`. PostgreSQL refuses an index row
  * over 2,704 bytes (SQLSTATE 54000), and the key is in two indexes, `items_identity` and `changelog_difference`, the second with
  * its aspect after it. Measured on 2026-11-22 through `loadUpload`, in a scratch schema, with incompressible text: an entry key
  * of 2,638 ASCII bytes loaded and one of 2,639 failed `changelog_difference` ("index row size 2712 exceeds btree version 4
