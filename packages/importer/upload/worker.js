@@ -32,13 +32,14 @@ const JSZip = require( "jszip" );
 const { SaxesParser } = require( "saxes" );
 const { ANOMALY_LEVEL, SPEC_KIND } = require( "@health-dev-portal/spec-model/kinds" );
 const { createAnomaly } = require( "@health-dev-portal/spec-model/anomalies" );
+const { itemKeys } = require( "@health-dev-portal/spec-model/differences" );
 const { keyTypeOf } = require( "@health-dev-portal/spec-model/key-type" );
 const { readCodeListSheet } = require( "#code-list-sheet" );
 const { readCodeListCsv } = require( "#code-list-csv" );
 const { CHANGE_NOTES_SHEET, MESSAGES_SHEET, importModuleWorkbook } = require( "#module-importer" );
 const { INDEX_SHEET } = require( "#nomenclatures-importer" );
 const { RULES_SHEET, importRulesWorkbook } = require( "#rules-importer" );
-const { REFUSAL, UploadRefusedError } = require( "#upload-limits" );
+const { MAX_KEY_BYTES, REFUSAL, UploadRefusedError } = require( "#upload-limits" );
 
 // The two readers are required where a workbook is read, not here: they load exceljs, which took 612 ms of a fresh
 // worker's start (measured), and a CSV needs none of it.
@@ -81,6 +82,44 @@ const aboutChangeNotes = ( anomaly ) => ( anomaly.sheet !== null && anomaly.shee
     || anomaly.type === "missing-version" || anomaly.type === "version-mismatch";
 
 const refused = ( reason, cause ) => new UploadRefusedError( reason, cause === undefined ? undefined : { cause: cause } );
+
+// No PostgreSQL text column can hold U+0000 (SQLSTATE 22021), and the decoder takes byte 0x00 as text, as exceljs takes a workbook's
+// `_x0000_`: a file that carried one checked clean, and its load was a 500 on PostgreSQL alone (plan 9b's final review, I3).
+const NUL = String.fromCharCode( 0 );
+const holdsNul = () => refused( REFUSAL.FORMAT, new SyntaxError( "The file's text holds U+0000, which no text column can store." ) );
+
+// Every string of what a workbook read as, its keys as well, walked without recursion: a module's element tree can be as deep as its
+// file makes it.
+function hasNul( root ) {
+    const stack = [ root ];
+    while ( stack.length > 0 ) {
+        const value = stack.pop();
+        if ( typeof value === "string" ) {
+            if ( value.includes( NUL ) ) {
+                return true;
+            }
+        } else if ( value !== null && typeof value === "object" ) {
+            for ( const key of Object.keys( value ) ) {
+                if ( key.includes( NUL ) ) {
+                    return true;
+                }
+                stack.push( value[ key ] );
+            }
+        }
+    }
+    return false;
+}
+
+// An item's key goes into two PostgreSQL indexes, whose rows are bounded (`MAX_KEY_BYTES`): one longer was a 500 at the load. Keyed as the
+// data layer keys a version, by the model's own `itemKeys`, so that what is bounded is what is stored.
+function checkKeys( kind, version ) {
+    for ( const [ key, item ] of itemKeys( kind, version ) ) {
+        const bytes = Buffer.byteLength( key );
+        if ( bytes > MAX_KEY_BYTES ) {
+            throw refused( REFUSAL.FORMAT, new RangeError( `A ${ item.kind }'s key is longer than ${ MAX_KEY_BYTES } bytes: ${ bytes }.` ) );
+        }
+    }
+}
 
 // The extension says what the file claims to be, and the first bytes whether it is: a CSV renamed .xlsx, or a workbook
 // renamed .csv, is neither.
@@ -263,6 +302,10 @@ function readListCsv( bytes, input ) {
     } catch ( error ) {
         throw refused( REFUSAL.ENCODING, error );
     }
+    // The whole text, before it is parsed: a key, a title, a cell, or a field no title names.
+    if ( text.includes( NUL ) ) {
+        throw holdsNul();
+    }
     const { codeList, anomalies } = readCodeListCsv( text, { spec: input.spec } );
     return { version: codeListVersion( input.spec, codeList ), anomalies: anomalies };
 }
@@ -289,7 +332,12 @@ async function readInput( input ) {
     } else {
         checkSheets( await sheetNames( await checkArchive( bytes, input.maxInflatedBytes ) ), input );
         read = input.kind === SPEC_KIND.CODE_LIST ? await readListSheet( bytes, input ) : await readSpecWorkbook( bytes, input );
+        // What was read, the anomalies with it: they carry a dropped cell's value, and they reach the screen.
+        if ( hasNul( read.version ) || hasNul( read.anomalies ) ) {
+            throw holdsNul();
+        }
     }
+    checkKeys( input.kind, read.version );
     return {
         version: read.version,
         anomalies: read.anomalies,

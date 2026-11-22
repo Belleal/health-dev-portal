@@ -30,7 +30,7 @@ const path = require( "node:path" );
 const ExcelJS = require( "exceljs" );
 const JSZip = require( "jszip" );
 const { codeListCsv } = require( "@health-dev-portal/spec-model/downloads" );
-const { DEFAULT_LIMITS, REFUSAL, UploadRefusedError, readUpload } = require( "#read-upload" );
+const { DEFAULT_LIMITS, MAX_KEY_BYTES, REFUSAL, UploadRefusedError, readUpload } = require( "#read-upload" );
 const { streamSheets } = require( "#stream-reader" );
 const { readCodeListSheet } = require( "#code-list-sheet" );
 const { declaredSizes, withLyingSize } = require( "./support/archives" );
@@ -211,6 +211,47 @@ describe( "readUpload", { concurrency: true }, () => {
             assert.equal( read.readBlocking, true );
             assert.deepEqual( read.anomalies.map( ( anomaly ) => [ anomaly.type, anomaly.level, anomaly.row, anomaly.details ] ),
                 [ [ "duplicate-key", "blocking", rows.row, { key: "1", ...rows } ] ] );
+        }
+    } );
+
+    // PostgreSQL's text cannot hold U+0000 (SQLSTATE 22021), so a load of a file that carried one was a 500 there after a check that passed
+    // (plan 9b's final review, I3). The decoder takes byte 0x00 as text, and exceljs decodes a workbook's `_x0000_` into it.
+    it( "refuses U+0000 anywhere in a CSV's text, as format, before it is read", async () => {
+        const csvs = [
+            [ "a key", `${ CSV_HEADER }1,Мъж,Male,,,M,1.5.0,\r\nA\u0000B,Жена,Female,,,F,1.5.0,\r\n` ],
+            [ "a column's title", "key,description_bg,description_en,display_bg,display_en,NHIF\u0000Code,since,valid_until\r\n1,Мъж,Male,,,M,1.5.0,\r\n" ],
+            [ "a cell", `${ CSV_HEADER }1,М\u0000ъж,Male,,,M,1.5.0,\r\n` ],
+            [ "a field no title names", `${ CSV_HEADER }1,Мъж,Male,,,M,1.5.0,,\u0000\r\n` ]
+        ];
+        for ( const [ where, text ] of csvs ) {
+            await assert.rejects( readUpload( Buffer.from( text ), { spec: "CL001", kind: "code-list", fileName: "CL001.csv" } ),
+                ( error ) => refusedFor( REFUSAL.FORMAT )( error ) && /U\+0000/.test( error.cause.message ), where );
+        }
+    } );
+
+    it( "refuses U+0000 that a workbook's _x0000_ decodes to, as format", async () => {
+        const zip = await JSZip.loadAsync( await workbookBytes( moduleSheets() ) );
+        const strings = await zip.file( "xl/sharedStrings.xml" ).async( "string" );
+        const escaped = strings.replace( /<t>([^<]*)Header([^<]*)<\/t>/, "<t>$1Hea_x0000_der$2</t>" );
+        assert.notEqual( escaped, strings, "the escape is in the file" );
+        zip.file( "xl/sharedStrings.xml", escaped );
+        await assert.rejects( readUpload( await zip.generateAsync( { type: "nodebuffer", compression: "DEFLATE" } ), { spec: "e-prescription", kind: "module",
+            fileName: "e-prescription.xlsx" } ), ( error ) => refusedFor( REFUSAL.FORMAT )( error ) && /U\+0000/.test( error.cause.message ) );
+    } );
+
+    // PostgreSQL refuses an index row over 2,704 bytes (SQLSTATE 54000), and an item's key is in two indexes: an incompressible key of
+    // 2,639 bytes failed the load there (measured through loadUpload, plan 9b's final review, I3). So a key over MAX_KEY_BYTES is refused.
+    it( "refuses an item's key or a column's title longer than the bound, as format, and takes one at the bound", async () => {
+        const of = ( bytes ) => "K".repeat( bytes );
+        await readUpload( Buffer.from( `${ CSV_HEADER }1,Мъж,Male,,,M,1.5.0,\r\n${ of( MAX_KEY_BYTES - "entry:#1".length ) },Жена,Female,,,F,1.5.0,\r\n` ),
+            { spec: "CL001", kind: "code-list", fileName: "CL001.csv" } );
+        const longKey = `${ CSV_HEADER }1,Мъж,Male,,,M,1.5.0,\r\n${ of( MAX_KEY_BYTES ) },Жена,Female,,,F,1.5.0,\r\n`;
+        // Two bytes a letter: the bound is on the bytes PostgreSQL stores, not on the letters.
+        const longCyrillic = `${ CSV_HEADER }1,Мъж,Male,,,M,1.5.0,\r\n${ "Ж".repeat( MAX_KEY_BYTES / 2 ) },Жена,Female,,,F,1.5.0,\r\n`;
+        const longTitle = `key,description_bg,description_en,display_bg,display_en,${ of( MAX_KEY_BYTES ) },since,valid_until\r\n1,Мъж,Male,,,M,1.5.0,\r\n`;
+        for ( const [ what, text ] of [ [ "a key", longKey ], [ "a key in Cyrillic", longCyrillic ], [ "a column's title", longTitle ] ] ) {
+            await assert.rejects( readUpload( Buffer.from( text ), { spec: "CL001", kind: "code-list", fileName: "CL001.csv" } ),
+                ( error ) => refusedFor( REFUSAL.FORMAT )( error ) && /longer than/.test( error.cause.message ), what );
         }
     } );
 

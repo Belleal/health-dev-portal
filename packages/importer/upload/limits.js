@@ -38,7 +38,10 @@ const REFUSAL = Object.freeze( {
     TIME: "time",
     /** A read whose heap passed `maxMemoryMb`. */
     MEMORY: "memory",
-    /** Not a workbook or a CSV of the kind, a broken archive or CSV, or XML that declares a DOCTYPE. */
+    /**
+     * Not a workbook or a CSV of the kind, a broken archive or CSV, XML that declares a DOCTYPE, text that holds U+0000, or an
+     * item's key longer than `MAX_KEY_BYTES`.
+     */
     FORMAT: "format",
     /** A CSV that is not UTF-8. */
     ENCODING: "encoding",
@@ -56,7 +59,7 @@ const TEXT = Object.freeze( {
     [ REFUSAL.INFLATED ]: "the archive inflates past the limit",
     [ REFUSAL.TIME ]: "reading it took longer than the limit",
     [ REFUSAL.MEMORY ]: "reading it needed more memory than the limit",
-    [ REFUSAL.FORMAT ]: "it is not a workbook or CSV of this kind, or it is broken",
+    [ REFUSAL.FORMAT ]: "it is not a workbook or CSV of this kind, or it is broken, or its text cannot be stored",
     [ REFUSAL.ENCODING ]: "the CSV is not UTF-8",
     [ REFUSAL.SPEC ]: "the file belongs to another spec",
     [ REFUSAL.SHEETS ]: "a code list's workbook holds more than one sheet"
@@ -118,3 +121,18 @@ module.exports.DEFAULT_LIMITS = Object.freeze( {
     timeoutMs: 40330,
     maxMemoryMb: 362
 } );
+
+/**
+ * The longest an item's key may be, in UTF-8 bytes, as the model writes it (`itemKeys`: `entry:<key>#1`, `column:<title>`,
+ * `element:<message>:<path>#1`, `rule:<id>`): a file with a longer one is refused as `format`. PostgreSQL refuses an index row
+ * over 2,704 bytes (SQLSTATE 54000), and the key is in two indexes, `items_identity` and `changelog_difference`, the second with
+ * its aspect after it. Measured on 2026-11-22 through `loadUpload`, in a scratch schema, with incompressible text: an entry key
+ * of 2,638 ASCII bytes loaded and one of 2,639 failed `changelog_difference` ("index row size 2712 exceeds btree version 4
+ * maximum 2704"), the same at three fresh tries each; a column's title failed at 2,640. Text that compresses goes further, so
+ * the bound is on bytes, well under the smallest failure, and far over the longest key of the published workbooks: 112 bytes,
+ * an element of e-Examination 1.3.10 (measured on the same day, every list of nomenclatures 1.5.33 at most 47).
+ *
+ * @type {number}
+ * @public
+ */
+module.exports.MAX_KEY_BYTES = 1024;

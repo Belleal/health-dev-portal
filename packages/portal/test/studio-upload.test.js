@@ -43,6 +43,7 @@ const { lastUpload } = require( "@health-dev-portal/data/development" );
 const { submitRelease } = require( "@health-dev-portal/data/releases" );
 const { EVERY_SPEC, ROLE } = require( "@health-dev-portal/data/staff" );
 const { findVersion, listSpecKinds } = require( "@health-dev-portal/data/versions" );
+const { MAX_KEY_BYTES } = require( "@health-dev-portal/importer/upload" );
 const { codeListCsv } = require( "@health-dev-portal/spec-model/downloads" );
 const labels = require( "../studio/labels.json" ).studio;
 
@@ -370,6 +371,35 @@ describe( "The upload route", { skip: !SEEDED && "build the seed first: npm run 
         for ( const [ what, spec, body, name, details ] of refusals ) {
             for ( const step of [ "check", "load" ] ) {
                 await assertRefused( await upload( spec, step, editor, body, { name: name } ), 422, details, `${ what }, ${ step }` );
+            }
+        }
+        assert.equal( await snapshot(), before, "nothing changed" );
+    } );
+
+    // PostgreSQL's text cannot hold U+0000 (SQLSTATE 22021), and its indexes refuse a row over 2,704 bytes (SQLSTATE 54000): a file that
+    // carried either checked clean and was a 500 at Load on PostgreSQL alone (plan 9b's final review, I3). Both are refused by the reader,
+    // at either step, before anything is written; the portal's tests run on SQLite, which would have taken them.
+    it( "refuses a file whose text holds U+0000, or whose key is longer than the bound, as format at both steps, and writes nothing", async () => {
+        const before = await snapshot();
+        const editor = sessions.get( "editor" );
+        const withKey = async ( key ) => {
+            const content = await changedList( "CL009" );
+            content.list.entries[ content.list.entries.length - 1 ].key = key;
+            return Buffer.from( codeListCsv( content ) );
+        };
+        const withDescription = async ( text ) => {
+            const content = await changedList( "CL009" );
+            content.list.entries[ 0 ].description.bg = text;
+            return Buffer.from( codeListCsv( content ) );
+        };
+        const refusals = [
+            [ "a NUL in a key", await withKey( "98\u000099" ) ],
+            [ "a NUL in a description", await withDescription( "Синтетично\u0000описание" ) ],
+            [ "a key longer than the bound", await withKey( "9".repeat( MAX_KEY_BYTES ) ) ]
+        ];
+        for ( const [ what, body ] of refusals ) {
+            for ( const step of [ "check", "load" ] ) {
+                await assertRefused( await upload( "CL009", step, editor, body ), 422, "studio.refused.upload.format", `${ what }, ${ step }` );
             }
         }
         assert.equal( await snapshot(), before, "nothing changed" );

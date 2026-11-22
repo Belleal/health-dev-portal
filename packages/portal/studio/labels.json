@@ -55,7 +55,7 @@
                 "inflated": { "bg": "Архивът се разгъва над позволеното.", "en": "The archive inflates past the limit." },
                 "time": { "bg": "Прочитането на файла отне повече от позволеното време.", "en": "Reading the file took longer than allowed." },
                 "memory": { "bg": "Прочитането на файла изисква повече памет от позволеното.", "en": "Reading the file needs more memory than allowed." },
-                "format": { "bg": "Файлът не е работна книга или CSV от този вид, или е повреден.", "en": "The file is not a workbook or CSV of this kind, or it is broken." },
+                "format": { "bg": "Файлът не е работна книга или CSV от този вид, повреден е или съдържа текст, който не може да се запише.", "en": "The file is not a workbook or CSV of this kind, it is broken, or it holds text that cannot be stored." },
                 "encoding": { "bg": "CSV файлът не е в UTF-8.", "en": "The CSV file is not UTF-8." },
                 "spec": { "bg": "Файлът е на друга спецификация.", "en": "The file belongs to another spec." },
                 "sheets": { "bg": "Работната книга на кодовия списък съдържа повече от един лист.", "en": "The code list's workbook holds more than one sheet." },

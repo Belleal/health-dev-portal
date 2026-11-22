@@ -26,12 +26,13 @@ const path = require( "node:path" );
 const { Worker } = require( "node:worker_threads" );
 const { SPEC_KIND } = require( "@health-dev-portal/spec-model/kinds" );
 const { readCodeListCsv } = require( "#code-list-csv" );
-const { DEFAULT_LIMITS, REFUSAL, UploadRefusedError } = require( "#upload-limits" );
+const { DEFAULT_LIMITS, MAX_KEY_BYTES, REFUSAL, UploadRefusedError } = require( "#upload-limits" );
 
 const WORKER = path.join( __dirname, "worker.js" );
 const KINDS = Object.freeze( new Set( [ SPEC_KIND.MODULE, SPEC_KIND.RULES, SPEC_KIND.CODE_LIST ] ) );
 
 module.exports.DEFAULT_LIMITS = DEFAULT_LIMITS;
+module.exports.MAX_KEY_BYTES = MAX_KEY_BYTES;
 module.exports.REFUSAL = REFUSAL;
 module.exports.UploadRefusedError = UploadRefusedError;
 module.exports.readCodeListCsv = readCodeListCsv;
@@ -74,7 +75,9 @@ const checkLimits = ( limits ) => {
  * Reads an uploaded file into a version, in a worker, under limits. A module's or the rules' workbook is read whole,
  * with its tab colours; a code list is read from CSV in the download layout (`readCodeListCsv`) or from a workbook of
  * its one sheet, streamed. Formulas are never run (their cached values are read) and no external entity is resolved:
- * an XML part that declares a DOCTYPE is refused.
+ * an XML part that declares a DOCTYPE is refused. Text no database column can store is refused as `format` too: U+0000
+ * anywhere in what is read, a CSV's whole text or a workbook's decoded strings, and an item's key longer than
+ * `MAX_KEY_BYTES`.
  *
  * @method
  * @param {Buffer|Uint8Array} bytes The file. It is copied for the worker, so the caller's buffer stays as it was.
