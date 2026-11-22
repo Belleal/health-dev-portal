@@ -236,16 +236,22 @@
                 </section>
             </template>
 
+            <!-- The changelog a page at a time, in its own order, which is the order it is published in (plan 9b's final review, I2):
+                 how many are drawn, of how many, and how many of all need attention, then "Show more", which draws the next page after
+                 the last and puts focus on its first entry. Corrections are per entry drawn, whatever its page. -->
             <section class="ti-panel" aria-labelledby="ti-development-changelog-title">
-                <h2 id="ti-development-changelog-title" x-text-label="studio.development.changelog">Changelog</h2>
+                <h2 id="ti-development-changelog-title" tabindex="-1" x-text-label="studio.development.changelog">Changelog</h2>
                 <template x-if="hasNoEntries()">
                     <p x-text-label="studio.development.changelog-empty">The changelog is empty.</p>
+                </template>
+                <template x-if="hasEntries()">
+                    <p id="ti-development-entries-count" x-text="entriesCountText"></p>
                 </template>
                 <template x-if="hasEntries()">
                     <ol id="ti-development-entries">
                         <template x-for="one in entries" x-bind:key="one.id">
                             <li class="ti-development-entry">
-                                <h3 x-text="one.heading"></h3>
+                                <h3 x-bind:id="one.headingId" tabindex="-1" x-text="one.heading"></h3>
                                 <p>
                                     <template x-for="mark in one.marks" x-bind:key="mark.id">
                                         <strong class="ti-tag" x-text="mark.text"></strong>
@@ -296,6 +302,11 @@
                             </li>
                         </template>
                     </ol>
+                </template>
+                <template x-if="hasMoreEntries()">
+                    <div>
+                        <button type="button" id="ti-development-more" class="ti-btn" aria-describedby="ti-development-entries-count" x-bind:disabled="cannotShowMore()" @click="showMore()" x-text-label="studio.development.show-more">Show more</button>
+                    </div>
                 </template>
                 <template x-if="isEditable()">
                     <fieldset id="ti-development-add" class="ti-panel">

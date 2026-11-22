@@ -105,7 +105,8 @@ class StudioManager extends TiWebAppManager {
 
     /**
      * Answers the studio's own views and the framework's: `studio-home` is the landing screen's data, `upload-specs` the
-     * Upload screen's, `development`, `development-version` and `conflicts` (`?version=`) the Development screen's, `releases` the
+     * Upload screen's, `development`, `development-version` (`?spec=`, and `?offset=` for a later page of its changelog) and `conflicts`
+     * (`?version=`) the Development screen's, `releases` the
      * Releases screen's and `release` (`?id=`) one release's, and `config` is the framework's
      * answer with a `studio` block that says whether the person is an admin, an editor or a reader of development versions,
      * which the sidebar reads to show their entries. Every other view is the framework's.
@@ -139,7 +140,7 @@ class StudioManager extends TiWebAppManager {
             return developmentView( context.instance.db, session, options.language );
         }
         if ( view === "development-version" ) {
-            return developmentVersionView( context.instance.db, session, options.query && options.query.spec, options.language );
+            return developmentVersionView( context.instance.db, session, options.query && options.query.spec, options.language, options.query && options.query.offset );
         }
         if ( view === "conflicts" ) {
             return conflictsView( context.instance.db, session, options.query && options.query.version );

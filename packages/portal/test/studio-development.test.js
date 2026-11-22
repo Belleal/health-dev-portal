@@ -46,6 +46,20 @@ const changedList = async ( spec, text ) => {
     return content;
 };
 
+// How many entries of CL010 (551 in the seed) an upload changes for the paging tests: more than the screen's page of a hundred, and one
+// detected change each.
+const MANY = 130;
+
+// A list as the seed published it, with the Bulgarian description of its first `count` entries changed: a long changelog, as a register
+// update makes one.
+const manyChanged = async ( spec, count ) => {
+    const content = structuredClone( await seedContent( spec, SEED.nomenclatures ) );
+    content.list.entries.slice( 0, count ).forEach( ( entry, index ) => {
+        entry.description.bg = `Синтетично описание ${ index } за тестовете на страниците`;
+    } );
+    return content;
+};
+
 describe( "The Development screen and the changelog's save", { skip: !SEEDED && "build the seed first: npm run fixtures:fetch, then npm test --workspace packages/portal" }, () => {
 
     let portal;
@@ -98,7 +112,8 @@ describe( "The Development screen and the changelog's save", { skip: !SEEDED && 
         assert.equal( body.isSuccessful, true, message );
         return body.data;
     };
-    const versionOf = ( spec, username = "editor" ) => view( `development-version?spec=${ spec }`, sessions.get( username ) ).then( ( response ) => dataOf( response, `${ spec } as ${ username }` ) );
+    const versionOf = ( spec, username = "editor", offset = undefined ) => view( `development-version?spec=${ spec }${ offset === undefined ? "" : `&offset=${ offset }` }`,
+        sessions.get( username ) ).then( ( response ) => dataOf( response, `${ spec } as ${ username }` ) );
     const save = ( username, body ) => fetch( `${ portal.url }/app/changelog-save`, { method: "POST", redirect: "manual",
         headers: { accept: "application/json", "content-type": "application/json", cookie: sessions.get( username ).cookie, "x-xsrf-token": sessions.get( username ).token, origin: portal.url },
         body: JSON.stringify( body ) } );
@@ -402,6 +417,39 @@ describe( "The Development screen and the changelog's save", { skip: !SEEDED && 
                 await db.run( "UPDATE versions SET release_id = NULL WHERE id = ?", [ theirs ] );
             } );
         }
+    } );
+
+    // A register update changes every entry of a list, and the changelog holds one entry each: drawn whole, CL011's would be 39,005 forms on
+    // one screen (plan 9b's final review, I2). The view gives a page of a hundred, in the changelog's own order, which is the published order.
+    it( "a version's changelog comes a hundred entries at a time, in its order, with the total and the counts that need attention", async () => {
+        await load( "CL010", await manyChanged( "CL010", MANY ) );
+        const id = await versionId( "CL010" );
+        const whole = await withDatabase( ( db ) => loadEntries( db, id ) );
+        assert.ok( whole.length >= MANY, `${ whole.length } entries` );
+        const first = await versionOf( "CL010" );
+        assert.deepEqual( [ first.entries.length, first.offset, first.pageSize, first.total ], [ 100, 0, 100, whole.length ] );
+        assert.deepEqual( first.entries.map( ( entry ) => entry.id ), whole.slice( 0, 100 ).map( ( entry ) => entry.id ), "the first hundred, in position order" );
+        const second = await versionOf( "CL010", "editor", 100 );
+        assert.deepEqual( [ second.offset, second.total ], [ 100, whole.length ] );
+        assert.deepEqual( second.entries.map( ( entry ) => entry.id ), whole.slice( 100, 200 ).map( ( entry ) => entry.id ), "the next, from where the first ended" );
+        assert.deepEqual( ( await versionOf( "CL010", "editor", whole.length ) ).entries, [], "past the last, none" );
+        // The counts are the whole changelog's, whatever the page: a detected change has no text yet, so each lacks both languages.
+        const blank = ( text ) => typeof text !== "string" || text.trim() === "";
+        const expected = { missing: whole.filter( ( entry ) => blank( entry.text_bg ) || blank( entry.text_en ) ).length, flagged: whole.filter( ( entry ) => entry.flagged ).length };
+        assert.deepEqual( first.attention, expected );
+        assert.deepEqual( second.attention, expected );
+        assert.ok( expected.missing >= MANY, "the detected changes are counted as missing a translation" );
+        // An entry corrected on the second page counts as translated, and one flagged counts as such, on every page.
+        const [ one ] = second.entries;
+        assert.equal( ( await save( "editor", { version: id, corrections: [ { entry: one.id, revision: one.revision, textBg: "Поправено", textEn: "Corrected" } ] } ) ).status, 200 );
+        await withDatabase( ( db ) => db.run( "UPDATE changelog_entries SET flagged = 1 WHERE id = ?", [ whole[ 0 ].id ] ) );
+        assert.deepEqual( ( await versionOf( "CL010" ) ).attention, { missing: expected.missing - 1, flagged: expected.flagged + ( whole[ 0 ].flagged ? 0 : 1 ) } );
+        await withDatabase( ( db ) => db.run( "UPDATE changelog_entries SET flagged = ? WHERE id = ?", [ whole[ 0 ].flagged ? 1 : 0, whole[ 0 ].id ] ) );
+        // An offset is a whole number, written in digits, up to PostgreSQL's int4; anything else is refused by name.
+        for ( const offset of [ "-1", "1.5", "ten", "", "3000000000", "1e3", "0x10", encodeURIComponent( "1\u0000" ) ] ) {
+            await refusalOf( await view( `development-version?spec=CL010&offset=${ offset }`, sessions.get( "editor" ) ), 422, "studio.refused.bad-offset", `offset ${ JSON.stringify( offset ) }` );
+        }
+        await refusalOf( await view( "development-version?spec=CL010&offset=1&offset=2", sessions.get( "editor" ) ), 422, "studio.refused.bad-offset", "an offset given twice" );
     } );
 
     // Last: it leaves CL009's development version under review.
@@ -714,6 +762,66 @@ describe( "The Development screen and the changelog's save", { skip: !SEEDED && 
                 await focused( ids[ 1 ], "the last gone: on the one before" );
                 await page.click( `#${ ids[ 1 ] }` );
                 await focused( "ti-development-add-category", "none left: the form's first field" );
+            } finally {
+                await browserContext.close();
+            }
+        } );
+
+        // CL010's changelog holds more entries than a page (the view's test above loads it): the screen draws a hundred, says how many there
+        // are and how many need attention, and "Show more" adds the next after them (plan 9b's final review, I2).
+        const entriesDrawn = ( page ) => page.$$eval( "#ti-development-entries > li", ( elements ) => elements.length );
+        const focusedOn = async ( page, id, message ) => {
+            await page.waitForFunction( ( wanted ) => document.activeElement && document.activeElement.id === wanted, id, { timeout: 5000 } ).catch( () => {} );
+            assert.equal( await page.evaluate( () => document.activeElement && document.activeElement.id ), id, message );
+        };
+
+        it( "draws a long changelog a hundred entries at a time, and Show more adds the next after them with focus on the first it adds", { timeout: 60000 }, async ( context ) => {
+            if ( skip !== null ) {
+                context.skip( skip );
+                return;
+            }
+            const whole = await withDatabase( async ( db ) => loadEntries( db, await versionId( "CL010" ) ) );
+            const { attention } = await versionOf( "CL010" );
+            const { context: browserContext, page } = await open( "editor", "CL010" );
+            try {
+                assert.equal( await entriesDrawn( page ), 100, "one page drawn" );
+                assert.equal( await page.textContent( "#ti-development-entries-count" ),
+                    `Shown 100 of ${ whole.length } · missing a translation: ${ attention.missing } · to check: ${ attention.flagged }` );
+                await page.click( "#ti-development-more" );
+                await page.waitForFunction( ( wanted ) => document.querySelectorAll( "#ti-development-entries > li" ).length === wanted, Math.min( 200, whole.length ) );
+                await focusedOn( page, `ti-development-entry-${ whole[ 100 ].id }`, "on the first entry Show more added" );
+                const drawn = await page.$$eval( "#ti-development-entries > li h3", ( elements ) => elements.map( ( element ) => element.id ) );
+                assert.deepEqual( drawn, whole.slice( 0, drawn.length ).map( ( entry ) => `ti-development-entry-${ entry.id }` ), "in the changelog's own order, the next page after the first" );
+                assert.match( await page.textContent( "#ti-development-entries-count" ), new RegExp( `^Shown ${ drawn.length } of ${ whole.length } ` ) );
+                if ( whole.length <= 200 ) {
+                    assert.equal( await page.$( "#ti-development-more" ), null, "nothing more to show" );
+                }
+            } finally {
+                await browserContext.close();
+            }
+        } );
+
+        it( "saves a correction made on an entry of the second page, and keeps every page drawn", { timeout: 60000 }, async ( context ) => {
+            if ( skip !== null ) {
+                context.skip( skip );
+                return;
+            }
+            const second = ( await versionOf( "CL010", "editor", 100 ) ).entries;
+            const target = second[ 5 ];
+            const { context: browserContext, page } = await open( "editor", "CL010" );
+            try {
+                await page.click( "#ti-development-more" );
+                await page.waitForSelector( textarea( target, "en" ) );
+                const drawn = await entriesDrawn( page );
+                await page.fill( textarea( target, "en" ), "Corrected on the second page" );
+                await page.click( "#ti-development-save" );
+                await said( page, "saved" );
+                const now = ( await versionOf( "CL010", "editor", 100 ) ).entries.find( ( entry ) => entry.id === target.id );
+                assert.deepEqual( [ now.textEn, now.revision ], [ "Corrected on the second page", target.revision + 1 ], "saved against its own revision" );
+                // Read again as far as it was drawn: the entry is still on the screen, as saved, and nothing to save is left.
+                assert.equal( await entriesDrawn( page ), drawn );
+                assert.equal( await page.inputValue( textarea( target, "en" ) ), "Corrected on the second page" );
+                assert.equal( await page.$eval( "#ti-development-save", ( element ) => element.disabled ), true );
             } finally {
                 await browserContext.close();
             }

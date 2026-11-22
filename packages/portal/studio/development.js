@@ -23,7 +23,7 @@
  */
 
 const exceptions = require( "@ti-engine/core/exceptions" );
-const { StaleEntryError, correctChangelog, loadEntries } = require( "@health-dev-portal/data/changelog" );
+const { StaleEntryError, correctChangelog, loadEntries, loadEntryPage } = require( "@health-dev-portal/data/changelog" );
 const { listConflicts } = require( "@health-dev-portal/data/carry" );
 const { listDevelopment } = require( "@health-dev-portal/data/development" );
 const { resubmissionRefusals, submissionRefusals } = require( "@health-dev-portal/data/releases" );
@@ -56,6 +56,28 @@ const MAX_REVISION = 2147483647;
  */
 const isRevision = module.exports.isRevision = ( value ) => Number.isInteger( value ) && value >= 1 && value <= MAX_REVISION;
 const isBlank = ( value ) => typeof value !== "string" || value.trim() === "";
+
+/**
+ * How many changelog entries the Development screen is given at a time. Drawn whole, a change to every entry of CL011 was 39,005
+ * entries, each with a select, two text areas and a check box for an editor, on one screen (plan 9b's final review, I2); a hundred
+ * is a page a person reads through and the screen draws at once.
+ *
+ * @type {number}
+ * @public
+ */
+module.exports.ENTRIES_PAGE = 100;
+
+// Where a page starts, as the query gives it: none is the first page, and anything else is a whole number written in digits, no larger than
+// PostgreSQL's int4, the bound every integer a request carries is held to. Another value is refused, never read as 0 or passed on as text.
+const offsetOf = ( value ) => {
+    if ( value === undefined ) {
+        return 0;
+    }
+    if ( typeof value !== "string" || !/^\d{1,10}$/.test( value ) || Number( value ) > MAX_REVISION ) {
+        throw refuse( "studio.refused.bad-offset" );
+    }
+    return Number( value );
+};
 
 /**
  * A changelog entry as the studio's screens read it: the stored columns they show, and which of the two languages its text
@@ -135,8 +157,13 @@ module.exports.developmentView = async ( db, session, language = "bg" ) => {
 };
 
 /**
- * One development version's screen: its anomalies, its changelog entries each with the revision a save names, how many
- * conflicts with approved changes are open, and whether it can be submitted, and if not, by which rules.
+ * One development version's screen: its anomalies, a page of its changelog entries each with the revision a save names, how many
+ * entries there are and how many need attention, how many conflicts with approved changes are open, and whether it can be
+ * submitted, and if not, by which rules.
+ *
+ * The changelog comes `ENTRIES_PAGE` entries at a time, in its own order, which is the order it is published in: never reordered, so
+ * that a page is where the entry will stand. The counts are of the whole changelog: entries whose text lacks a language, and entries
+ * flagged for checking.
  *
  * Whether it can be submitted is the data layer's own check: `submitRelease`'s for a version in no release, and `submitRound`'s
  * for one in a returned release. The rules are kept there and read here, so that none is copied into the portal.
@@ -146,20 +173,24 @@ module.exports.developmentView = async ( db, session, language = "bg" ) => {
  * @param {Object} session The requesting session.
  * @param {string} spec The spec whose development version is wanted.
  * @param {string} [language] The screen's language, for the spec's name; Bulgarian without one.
+ * @param {string} [offset] How many entries the page passes over, in digits, as the query gives it; the first page without one.
  * @returns {Promise<{version: string, spec: string, name: string, kind: string, release: ({id: string, status: string}|null), editable: boolean,
- *     categories: string[], anomalies: Object[], entries: Object[], conflicts: number, canSubmit: boolean, blockers: string[], elsewhere: string[]}>} `editable` is
- *     whether this person may correct it now: an editor of the spec, and the version not under review. `blockers` names the
+ *     categories: string[], anomalies: Object[], entries: Object[], offset: number, pageSize: number, total: number, attention: {missing: number, flagged: number},
+ *     conflicts: number, canSubmit: boolean, blockers: string[], elsewhere: string[]}>} `entries` are the page's, from `offset`, at most `pageSize`, of
+ *     `total`. `editable` is whether this person may correct it now: an editor of the spec, and the version not under review. `blockers` names the
  *     rules (`released`, `blocking`, `conflict`, `open`, `nothing`) that keep it from being submitted, and `elsewhere` those that keep another
  *     version of its returned release out (`blocking`, `conflict`); both are none when `canSubmit`.
  * @throws {TiException} `E_SEC_UNAUTHORIZED_ACCESS` (403) for a person who reads no development version, or not this spec's;
- *     `E_WEB_INVALID_REQUEST_BODY` 422 with no spec, and 404 with `studio.refused.no-version` when the spec has no development version.
+ *     `E_WEB_INVALID_REQUEST_BODY` 422 with no spec or an offset that is not a whole number up to 2,147,483,647, and 404 with
+ *     `studio.refused.no-version` when the spec has no development version.
  * @public
  */
-module.exports.developmentVersionView = async ( db, session, spec, language = "bg" ) => {
+module.exports.developmentVersionView = async ( db, session, spec, language = "bg", offset = undefined ) => {
     requireDevelopmentReader( session );
     if ( typeof spec !== "string" || spec === "" ) {
         throw refuse( "studio.refused.unknown-spec" );
     }
+    const from = offsetOf( offset );
     // Before looking for it: a person who may not see the spec is not told whether it has a version.
     if ( !canSeeSpec( session, spec ) ) {
         throw exceptions.raise( exceptions.exceptionCode.E_SEC_UNAUTHORIZED_ACCESS, null, exceptions.httpCode.C_403 );
@@ -171,8 +202,9 @@ module.exports.developmentVersionView = async ( db, session, spec, language = "b
     // A version in no release goes in by `submitRelease`'s check; one in a returned release goes back by `submitRound`'s, which has no
     // `released` rule. Both checks are the data layer's, so that no rule is kept here.
     const returned = found.release !== null && found.release.status === RELEASE_STATUS.RETURNED;
-    const [ anomalies, entries, conflicts, refusals ] = await Promise.all( [ loadAnomalies( db, found.version ), loadEntries( db, found.version ),
-        listConflicts( db, found.version ), returned ? resubmissionRefusals( db, found.release.id ) : submissionRefusals( db, found.version ) ] );
+    const [ anomalies, page, conflicts, refusals ] = await Promise.all( [ loadAnomalies( db, found.version ),
+        loadEntryPage( db, found.version, { offset: from, limit: module.exports.ENTRIES_PAGE } ), listConflicts( db, found.version ),
+        returned ? resubmissionRefusals( db, found.release.id ) : submissionRefusals( db, found.version ) ] );
     const own = editorSpecsOf( session );
     return {
         version: found.version,
@@ -184,7 +216,14 @@ module.exports.developmentVersionView = async ( db, session, spec, language = "b
         categories: [ ...CATEGORIES ],
         anomalies: anomalies.map( ( anomaly ) => ( { type: anomaly.type, level: anomaly.level, message: anomaly.message, sheet: anomaly.sheet, row: anomaly.row,
             column: anomaly.column, item: anomaly.item } ) ),
-        entries: entries.map( entryOf ),
+        entries: page.entries.map( entryOf ),
+        offset: from,
+        pageSize: module.exports.ENTRIES_PAGE,
+        total: page.marks.length,
+        attention: {
+            missing: page.marks.filter( ( mark ) => isBlank( mark.textBg ) || isBlank( mark.textEn ) ).length,
+            flagged: page.marks.filter( ( mark ) => mark.flagged ).length
+        },
         conflicts: conflicts.length,
         canSubmit: refusals.length === 0,
         // What keeps this version out, and, apart, what keeps another version of its release out: the round of a returned release holds

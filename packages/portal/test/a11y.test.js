@@ -20,9 +20,9 @@
  * where it has two, is opened in a browser and checked by axe against WCAG 2.1 A and AA. A rule is never switched off and
  * no element is excluded: a violation is fixed in the page or the stylesheet that has it. The studio's staff screens are
  * checked signed in, in both languages (plan 9a, Task 7); Upload as an editor, also after a check and with a file refused for what to mend in
- * it, and Development, also with a changelog open and a change queued, with a submission refused, with a version's blocking anomaly listed and
- * with a version's conflicts open; Releases, and a returned release, also with a withdrawal's question open and with a resubmission refused
- * (plan 9b).
+ * it, and Development, also with a changelog open and a change queued, with a long changelog's first page and its "Show more", with a
+ * submission refused, with a version's blocking anomaly listed and with a version's conflicts open; Releases, and a returned release, also with a
+ * withdrawal's question open and with a resubmission refused (plan 9b).
  */
 
 const { after, before, describe, it } = require( "node:test" );
@@ -32,7 +32,11 @@ const { IN_CI, SEED, SEEDED, get, seedContent, startPortal } = require( "./suppo
 const { grant, signIn } = require( "./support/staff" );
 const { elementOf, pagesToCheck } = require( "./support/pages" );
 const { conflicted, returnedRelease, withPortalData } = require( "./support/rounds" );
+const { productionContent } = require( "./support/seed" );
 const { openDatabase } = require( "@health-dev-portal/data/database" );
+const { loadIntoDevelopment } = require( "@health-dev-portal/data/development" );
+const { findVersion } = require( "@health-dev-portal/data/versions" );
+const { createAnomaly } = require( "@health-dev-portal/spec-model/anomalies" );
 const { addMaintenance, setStatus } = require( "@health-dev-portal/data/status" );
 const { EVERY_SPEC, ROLE } = require( "@health-dev-portal/data/staff" );
 const { codeListCsv } = require( "@health-dev-portal/spec-model/downloads" );
@@ -131,6 +135,22 @@ describe( "Accessibility, in Chromium", { skip: !SEEDED && "the portal's seed is
         // A development version an approved change reached where it had changed the same entries, so that the Development screen is drawn
         // with its conflicts and the editor's two choices on each (plan 9b, Task 9).
         await withPortalData( portal, ( db, store ) => conflicted( db, store, "CL030", { items: 2 } ) );
+        // A development version whose changelog is longer than the screen's page, so that it is drawn with its counts and "Show more", and
+        // with the blocking anomaly that stands for an upload's check until it lands, which the studio says in the screen's language (plan
+        // 9b's final review, I1 and I2).
+        const long = await withPortalData( portal, async ( db, store ) => {
+            const content = await productionContent( db, "CL010" );
+            content.list.entries.slice( 0, 130 ).forEach( ( entry, index ) => {
+                entry.description = { ...entry.description, bg: `Синтетично описание ${ index } за проверката` };
+            } );
+            await loadIntoDevelopment( db, store, "CL010", content, { actor: "local:editor", now: new Date() } );
+            const id = ( await findVersion( db, "CL010", { stage: "development" } ) ).id;
+            const unchecked = createAnomaly( "unchecked-content", null );
+            await db.run( "INSERT INTO anomalies ( version_id, anomaly_no, item_no, type, level, message, sheet, row_number, column_number, details ) VALUES ( ?, 9302, NULL, ?, ?, ?, NULL, NULL, NULL, '{}' )",
+                [ id, unchecked.type, unchecked.level, unchecked.message ] );
+            return id;
+        } );
+        assert.equal( typeof long, "string" );
         const people = [ [ "admin", [ "/studio/", "/app/people", "/app/settings", "/app/environment-status" ] ],
             [ "editor", [ "/app/upload", "/app/development", "/app/releases", `/app/release?id=${ returnedId }` ] ], [ "nobody", [ "/studio/" ] ] ];
         const found = [];
@@ -217,6 +237,14 @@ describe( "Accessibility, in Chromium", { skip: !SEEDED && "the portal's seed is
                         await staffPage.click( "#ti-development-add-button" );
                         await staffPage.waitForSelector( "#ti-development-queued li" );
                         await analyse( staffPage, `${ username } ${ language } ${ address } (a change queued)` );
+                        // And a long changelog's first page, with its counts, "Show more" and the studio's own blocking anomaly (plan 9b's final
+                        // review, I1 and I2).
+                        await staffPage.goto( requested );
+                        await staffPage.waitForSelector( "#ti-development-list button[data-spec=\"CL010\"]" );
+                        await staffPage.click( "#ti-development-list button[data-spec=\"CL010\"]" );
+                        await staffPage.waitForSelector( "#ti-development-more" );
+                        await staffPage.waitForLoadState( "networkidle" );
+                        await analyse( staffPage, `${ username } ${ language } ${ address } (a long changelog, a page drawn)` );
                         // And the conflicted list's, with its conflicts drawn (plan 9b, Task 9).
                         await staffPage.goto( requested );
                         await staffPage.waitForSelector( "#ti-development-list button[data-spec=\"CL030\"]" );

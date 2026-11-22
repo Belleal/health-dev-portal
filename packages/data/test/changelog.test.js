@@ -26,8 +26,8 @@ const { migrateSchema } = require( "#schema" );
 const { ensureSpec, findVersion, freezeVersion, loadItems, storeContent, storeVersion } = require( "#versions" );
 const { memoryStore } = require( "#files" );
 const { applyEdits } = require( "#editing" );
-const { addChangelogEntry, compareNumbers, correctChangelog, dropChangelogEntry, editChangelogEntry, loadChangelog, loadEntries, restoreChangelogEntry,
-    storeHistory } = require( "#changelog" );
+const { addChangelogEntry, compareNumbers, correctChangelog, dropChangelogEntry, editChangelogEntry, loadChangelog, loadEntries, loadEntryPage,
+    restoreChangelogEntry, storeHistory } = require( "#changelog" );
 const { eachDatabase, interleaved } = require( "./support/databases" );
 const { ACTOR, BY_EDITOR, NOW, putUnderReview } = require( "./support/lifecycle" );
 const { moduleVersion, rulesVersion } = require( "./support/models" );
@@ -221,5 +221,25 @@ eachDatabase( "Changelog corrections", ( db ) => {
         await assert.rejects( correctChangelog( db(), development, [ { entry: first.id, revision: 1, textBg: "x" } ], BY_EDITOR ), { name: "UnderReviewError" } );
         await assert.rejects( correctChangelog( db(), development, [ { add: NEW_NOTE } ], BY_EDITOR ), { name: "UnderReviewError" } );
         assert.deepEqual( [ ( await byId( development, first.id ) ).text_bg, ( await logOf( development ) ).length ], [ "Първо", 1 ] );
+    } );
+
+    // The studio draws a long changelog a page at a time, in its published order, and counts what needs attention in all of it (plan 9b's
+    // final review, I2).
+    it( "gives a page of a version's changelog in order, with every entry's texts and flag", async () => {
+        const { development, second } = await scenario( "c-page" );
+        await addChangelogEntry( db(), development, { category: "non-breaking", textBg: "Трето", textEn: "Third" } );
+        await db().run( "UPDATE changelog_entries SET flagged = 1 WHERE id = ?", [ second.id ] );
+        const whole = await loadEntries( db(), development );
+        assert.equal( whole.length, 4 );
+        const first = await loadEntryPage( db(), development, { offset: 0, limit: 3 } );
+        const rest = await loadEntryPage( db(), development, { offset: 3, limit: 3 } );
+        assert.deepEqual( [ first.entries.length, rest.entries.length ], [ 3, 1 ] );
+        assert.deepEqual( [ ...first.entries, ...rest.entries ], whole, "each entry as loadEntries gives it, in its order" );
+        assert.deepEqual( first.marks, whole.map( ( entry ) => ( { textBg: entry.text_bg, textEn: entry.text_en, flagged: entry.flagged } ) ), "every entry's, whatever the page" );
+        assert.deepEqual( first.marks.filter( ( mark ) => mark.flagged ).length, 1 );
+        assert.deepEqual( ( await loadEntryPage( db(), development, { offset: 4, limit: 3 } ) ).entries, [] );
+        for ( const page of [ null, { offset: -1, limit: 2 }, { offset: 0, limit: 0 }, { offset: 0.5, limit: 2 }, { offset: 0, limit: 3000000000 }, { offset: "1", limit: 2 } ] ) {
+            await assert.rejects( loadEntryPage( db(), development, page ), { name: "TypeError" }, JSON.stringify( page ) );
+        }
     } );
 } );

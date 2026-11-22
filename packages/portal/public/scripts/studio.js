@@ -934,6 +934,8 @@
             dropped: entry.dropped === true,
             flagged: entry.flagged === true,
             heading: `${ label( "studio.development.entry", "Change" ) }: ${ targetText( entry.target ) || String( entry.id ) }`,
+            // Focus lands here when "Show more" draws the entry first among those it adds.
+            headingId: `ti-development-entry-${ entry.id }`,
             originText: label( `studio.development.origins.${ entry.origin }`, String( entry.origin ) ),
             targetText: targetText( entry.target ),
             before: nullable( entry.before ),
@@ -995,6 +997,16 @@
             editable: false,
             categories: [],
             entries: [],
+            // The changelog comes a page at a time (plan 9b's final review, I2): drawn whole, a change to every entry of CL011 was 39,005 forms on
+            // one screen. `pages` is how many are drawn, which a save or a choice reads again so that nobody loses their place; `nextOffset` is
+            // where the next page starts, `entriesTotal` how many entries the changelog holds, and `attention` how many of all of them lack a
+            // translation or are flagged. `loadingMore` holds "Show more" while its page is on its way.
+            pages: 1,
+            nextOffset: 0,
+            entriesTotal: 0,
+            attention: { missing: 0, flagged: 0 },
+            entriesCountText: "",
+            loadingMore: false,
             // The entries the person has queued to add, kept like the corrections until the save: each `{ id, category, categoryText, textBg, textEn }`.
             additions: [],
             addCategory: "",
@@ -1289,20 +1301,88 @@
                 return this.load().then( () => this.focusOn( "ti-development-list-title" ) );
             },
 
-            // Reads the open version, and its conflicts when it has any, settled either way: a write holds its guard until both are in, so that
-            // the count, the submit line and the section say the same.
-            read() {
+            // One page of the open version's changelog, with everything else the version view says, from `offset` on.
+            readPage( offset ) {
+                return Alpine.store( "tiApplication" ).sendRequest( `/app/development-version?spec=${ encodeURIComponent( this.selected ) }&offset=${ Number( offset ) }` )
+                    .then( ( result ) => ( result && result.data && typeof result.data === "object" ) ? result.data : {} );
+            },
+
+            // Reads the open version, `pages` pages of its changelog, and its conflicts when it has any, settled either way: a write holds its
+            // guard until all are in, so that the count, the submit line and the section say the same. A save or a choice reads again as many
+            // pages as were drawn, so that the entry just corrected on a later page is still on the screen; opening a version reads the first.
+            read( pages = 1 ) {
                 this.reading = true;
-                return Alpine.store( "tiApplication" ).sendRequest( `/app/development-version?spec=${ encodeURIComponent( this.selected ) }` ).then( ( result ) => {
-                    const data = ( result && result.data && typeof result.data === "object" ) ? result.data : {};
+                const more = ( count ) => ( count >= pages || !this.hasMoreEntries() ) ? Promise.resolve() : this.readPage( this.nextOffset ).then( ( data ) => {
+                    this.append( data );
+                    return more( count + 1 );
+                } );
+                return this.readPage( 0 ).then( ( data ) => {
                     this.lay( data );
-                    return Number( data.conflicts || 0 ) > 0 ? this.readConflicts() : this.layConflicts( null );
+                    return more( 1 ).then( () => Number( data.conflicts || 0 ) > 0 ? this.readConflicts() : this.layConflicts( null ) );
                 } ).then( () => {
                     this.reading = false;
                 } ).catch( ( error ) => {
                     this.reading = false;
                     this.selected = "";
                     reportFailure( error );
+                } );
+            },
+
+            hasMoreEntries() {
+                return this.nextOffset < this.entriesTotal;
+            },
+
+            cannotShowMore() {
+                return this.saving || this.reading || this.loadingMore;
+            },
+
+            // How many entries are drawn, of how many, and how many of all of them need attention: what an editor works through is counted
+            // over the whole changelog, not over the pages drawn.
+            countEntries() {
+                this.entriesCountText = `${ label( "studio.development.entries-shown", "Shown" ) } ${ this.entries.length } ${ label( "studio.development.entries-of", "of" ) } `
+                    + `${ this.entriesTotal } · ${ label( "studio.development.entries-missing", "missing a translation" ) }: ${ this.attention.missing } · `
+                    + `${ label( "studio.development.entries-flagged", "to check" ) }: ${ this.attention.flagged }`;
+            },
+
+            // What a page says of the whole changelog, and where the next page starts.
+            takePage( data, received ) {
+                const attention = ( data.attention && typeof data.attention === "object" ) ? data.attention : {};
+                this.entriesTotal = Number( data.total || 0 );
+                this.attention = { missing: Number( attention.missing || 0 ), flagged: Number( attention.flagged || 0 ) };
+                this.nextOffset = Number( data.offset || 0 ) + received;
+                this.countEntries();
+            },
+
+            // Adds a later page's entries after those drawn, each once: an entry the changelog moved up between two reads is not drawn twice.
+            // The rows already drawn are left as they are, with whatever the person has typed in them.
+            append( data ) {
+                const received = Array.isArray( data.entries ) ? data.entries : [];
+                const drawn = new Set( this.entries.map( ( row ) => row.id ) );
+                const fresh = received.map( ( entry ) => rowOf( entry, this.categories ) ).filter( ( row ) => !drawn.has( row.id ) );
+                this.entries.push( ...fresh );
+                this.pages += 1;
+                this.takePage( data, received.length );
+                return fresh;
+            },
+
+            // Draws the next page after the last, once: the guard holds until it is in. Focus moves to the first entry it adds, since the button
+            // goes once the last page is drawn, and a keyboard or screen reader user reads on from where the new entries start (WCAG 2.4.3).
+            showMore() {
+                if ( this.cannotShowMore() || !this.hasMoreEntries() ) {
+                    return undefined;
+                }
+                this.loadingMore = true;
+                this.statusText = label( "studio.development.show-more-loading", "Loading more changes…" );
+                return this.readPage( this.nextOffset ).then( ( data ) => {
+                    const fresh = this.append( data );
+                    this.statusText = label( "studio.development.shown-more", "More changes are added at the end of the list." );
+                    this.focusOn( fresh.length > 0 ? fresh[ 0 ].headingId : "ti-development-changelog-title" );
+                } ).catch( ( error ) => {
+                    const formatted = Alpine.store( "tiApplication" ).formatException( error );
+                    this.statusText = String( formatted.details || formatted.message || "" );
+                    reportFailure( error );
+                } ).finally( () => {
+                    this.loadingMore = false;
                 } );
             },
 
@@ -1361,7 +1441,7 @@
                 this.saving = true;
                 this.statusText = label( "studio.development.resolving", "Settling…" );
                 Alpine.store( "tiApplication" ).sendRequest( "/app/conflict-resolve", "POST", { conflict: one.id, choose: choose, revision: one.revision } )
-                    .then( () => this.read().then( () => {
+                    .then( () => this.read( this.pages ).then( () => {
                         const kept = choose === "upstream" ? label( "studio.development.kept-approved", "Kept the approved for" ) : label( "studio.development.kept-mine", "Kept yours for" );
                         const left = this.conflicts.length === 0 ? ` ${ label( "studio.development.conflicts-none-left", "No conflicts are left." ) }` : "";
                         this.statusText = `${ kept } ${ one.key }.${ left }`;
@@ -1389,7 +1469,7 @@
                     }
                 }
                 if ( stale || ( data && data.details === "studio.refused.conflict-settled" ) ) {
-                    return this.read().then( () => {
+                    return this.read( this.pages ).then( () => {
                         this.statusText = label( "studio.development.conflict-gone", "This conflict was settled already." );
                         this.focusConflictAt( at );
                     } );
@@ -1433,6 +1513,8 @@
                 this.moreBlockingText = more( blocking.length );
                 this.moreWarningsText = more( warnings.length );
                 this.entries = list( data.entries ).map( ( entry ) => rowOf( entry, this.categories ) );
+                this.pages = 1;
+                this.takePage( data, list( data.entries ).length );
                 // A version read afresh has nothing queued: a save has just written what was.
                 this.additions = [];
                 if ( !sameVersion ) {
@@ -1516,9 +1598,10 @@
                 this.saving = true;
                 this.statusText = label( "studio.development.saving", "Saving…" );
                 // The guard holds until the version is read again, as the Settings screen's does: released on the answer, it let a second
-                // save go out against revisions the first had moved.
+                // save go out against revisions the first had moved. It is read again as far as it was drawn, so that an entry corrected on a
+                // later page stays on the screen with its saved text.
                 Alpine.store( "tiApplication" ).sendRequest( "/app/changelog-save", "POST", { version: this.version, corrections: this.corrections() } )
-                    .then( () => this.read().then( () => {
+                    .then( () => this.read( this.pages ).then( () => {
                         this.statusText = label( "studio.development.saved", "The corrections are saved." );
                     } ) )
                     .catch( ( error ) => this.refused( error ) )
@@ -1541,6 +1624,7 @@
                     }
                     if ( at >= 0 ) {
                         this.entries.splice( at, 1 );
+                        this.countEntries();
                         this.statusText = label( "studio.development.stale-gone", "This change is gone." );
                         return;
                     }

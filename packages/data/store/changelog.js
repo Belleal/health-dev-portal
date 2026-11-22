@@ -571,6 +571,34 @@ module.exports.loadEntries = async ( db, versionId ) => ( await db.all( `SELECT 
     [ versionId ] ) ).map( entryOf );
 
 /**
+ * A page of one version's changelog entries, in order, as `loadEntries` gives them, and what every entry of the version says
+ * of its texts and its flag, in the same order: what the studio counts for the whole changelog while it draws one page of it.
+ * Drawn whole, a change to every entry of CL011 was 39,005 entries, each with a form for an editor, on one screen (plan 9b's
+ * final review, I2). Ordered by position, an integer, which both databases order alike (design record §3.2); positions are
+ * numbered under the version's lock, so no two entries of a version share one.
+ *
+ * @method
+ * @param {import( "#definitions" ).Database} db
+ * @param {string} versionId
+ * @param {{offset: number, limit: number}} page How many entries to pass over, and how many to give at most.
+ * @returns {Promise<{entries: Object[], marks: Array<{textBg: string|null, textEn: string|null, flagged: boolean}>}>} `marks` has one
+ *     item per entry of the version, so its length is how many there are.
+ * @throws {TypeError} For an offset or a limit that is not a whole number from 0 (a limit from 1) to the largest PostgreSQL's int4 holds.
+ * @public
+ */
+module.exports.loadEntryPage = async ( db, versionId, page ) => {
+    const whole = ( value, least ) => Number.isInteger( value ) && value >= least && value <= 2147483647;
+    if ( !page || !whole( page.offset, 0 ) || !whole( page.limit, 1 ) ) {
+        throw new TypeError( "A page of a changelog is { offset, limit }, each a whole number: an offset from 0, a limit from 1." );
+    }
+    const entries = await db.all( `SELECT ${ ENTRY_FIELDS } FROM changelog_entries e WHERE e.version_id = ? ORDER BY e.position_no LIMIT ? OFFSET ?`,
+        [ versionId, page.limit, page.offset ] );
+    // Only the columns counted: the before and after values, the heavy part of an entry, are read for the page alone.
+    const marks = await db.all( "SELECT text_bg, text_en, flagged FROM changelog_entries WHERE version_id = ? ORDER BY position_no", [ versionId ] );
+    return { entries: entries.map( entryOf ), marks: marks.map( ( row ) => ( { textBg: row.text_bg, textEn: row.text_en, flagged: row.flagged === 1 } ) ) };
+};
+
+/**
  * A spec's changelog, newest first: a development version, then the numbered versions in descending order, each with
  * its entries in order (design record §7.10).
  *
