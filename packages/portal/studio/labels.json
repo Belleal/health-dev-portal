@@ -205,6 +205,12 @@
             "more": { "bg": "Още, които не са показани:", "en": "More not shown:" },
             "no-specs": { "bg": "Нямате спецификация, в която да качвате.", "en": "You have no spec to upload into." }
         },
+        "anomaly": {
+            "unchecked-content": {
+                "bg": "Съдържанието е заредено, но проверката му още не е записана, и дотогава версията не може да се подаде за преглед. Ако съобщението остане, качете файла отново.",
+                "en": "The content was loaded and its check has not been written yet, and until it is the version cannot be submitted for review. If this stays, upload the file again."
+            }
+        },
         "development": {
             "eyebrow": { "bg": "Редактиране", "en": "Editing" },
             "title": { "bg": "Версии в разработка", "en": "Development versions" },

@@ -448,16 +448,16 @@ describe( "The Development screen and the changelog's save", { skip: !SEEDED && 
             }
         } );
 
-        // The screen, signed in as the person, in English, with CL008's version open.
-        const open = async ( username ) => {
+        // The screen, signed in as the person, in English unless another language is asked, with a version open: CL008's unless another is.
+        const open = async ( username, spec = "CL008", language = "en" ) => {
             const context = await browser.newContext();
             const page = await context.newPage();
             const session = await signIn( portal.url, username );
             await context.addCookies( session.cookie.split( "; " ).map( ( pair ) => ( { name: pair.slice( 0, pair.indexOf( "=" ) ), value: pair.slice( pair.indexOf( "=" ) + 1 ), url: portal.url } ) ) );
-            await page.goto( new URL( "/language/en", portal.url ).href );
+            await page.goto( new URL( `/language/${ language }`, portal.url ).href );
             await page.goto( new URL( "/app/development", portal.url ).href );
             await page.waitForSelector( "#ti-development-list" );
-            await page.click( "#ti-development-list button[aria-label=\"Open CL008\"]" );
+            await page.click( `#ti-development-list button[data-spec="${ spec }"]` );
             await page.waitForSelector( "#ti-development-entries" );
             await page.waitForLoadState( "networkidle" );
             return { context, page };
@@ -716,6 +716,36 @@ describe( "The Development screen and the changelog's save", { skip: !SEEDED && 
                 await focused( "ti-development-add-category", "none left: the form's first field" );
             } finally {
                 await browserContext.close();
+            }
+        } );
+
+        // The data layer writes an upload's content with a blocking anomaly that stands for its check until the check lands (plan 9b's final
+        // review, I1). The importer's messages are English; this one is the studio's own, and is said in the screen's language.
+        it( "names an upload's content not yet checked by its label, in the screen's language", { timeout: 60000 }, async ( context ) => {
+            if ( skip !== null ) {
+                context.skip( skip );
+                return;
+            }
+            const id = await versionId( "CL008" );
+            const catalogue = require( "../studio/labels.json" );
+            const { createAnomaly } = require( "@health-dev-portal/spec-model/anomalies" );
+            const unchecked = createAnomaly( "unchecked-content", null );
+            await withDatabase( ( db ) => db.run( "INSERT INTO anomalies ( version_id, anomaly_no, item_no, type, level, message, sheet, row_number, column_number, details ) VALUES ( ?, 9401, NULL, ?, ?, ?, NULL, NULL, NULL, '{}' )",
+                [ id, unchecked.type, unchecked.level, unchecked.message ] ) );
+            try {
+                for ( const language of [ "bg", "en" ] ) {
+                    const { context: browserContext, page } = await open( "editor", "CL008", language );
+                    try {
+                        const lines = await page.$$eval( "#ti-development-version li span[lang]", ( elements ) => elements.map( ( element ) => [ element.textContent, element.getAttribute( "lang" ) ] ) );
+                        const text = catalogue.studio.anomaly[ "unchecked-content" ][ language ];
+                        assert.ok( lines.some( ( [ shown, lang ] ) => shown === text && lang === language ), `${ language }: ${ JSON.stringify( lines ) }` );
+                        assert.ok( !lines.some( ( [ shown ] ) => shown === unchecked.message ), "not the data layer's English sentence" );
+                    } finally {
+                        await browserContext.close();
+                    }
+                }
+            } finally {
+                await withDatabase( ( db ) => db.run( "DELETE FROM anomalies WHERE version_id = ? AND anomaly_no = 9401", [ id ] ) );
             }
         } );
     } );

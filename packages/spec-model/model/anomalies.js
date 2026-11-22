@@ -121,7 +121,12 @@ module.exports.ANOMALY_TYPES = Object.freeze( {
     "unknown-list-column": { level: WARNING, text: "Condition {id}: {list} has no column \"{column}\"." },
     // Blueprints (design record §4.4)
     "blueprint-name-differs": { level: WARNING, text: "{identity} in {message} is named \"{name}\", which is {named}, but its {by} makes it {bound}." },
-    "blueprint-field-differs": { level: WARNING, text: "{field} of {blueprint} differs between messages: {variants}." }
+    "blueprint-field-differs": { level: WARNING, text: "{field} of {blueprint} differs between messages: {variants}." },
+    // The data layer's own, never the importer's: what an upload or a workbook writes is checked in a batch after its content,
+    // and a submission between the two found no anomaly at all (plan 9b's final review, I1). It stands in the content's own
+    // batch until the check replaces it, and blocks like any other meanwhile. A version keeps it only while it is in
+    // development, which the public site never shows.
+    "unchecked-content": { level: BLOCKING, text: "The content was loaded and its check has not been written yet; the version cannot be submitted until it has." }
 } );
 
 /**

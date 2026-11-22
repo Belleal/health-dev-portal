@@ -86,7 +86,12 @@ const anomalyStatements = ( versionId, rows, anomalies ) => {
     }
     const bySource = new Map();
     const named = new Map();
-    for ( const row of rows ) {
+    // Nor for anomalies that name no sheet and none of the details an item is named by, which map to no item whatever the rows
+    // hold: the one an upload's content is written with until its check lands (`unchecked-content`) is such, and mapped, it
+    // parsed every row once more (plan 9b's final review, I1).
+    const mappable = anomalies.some( ( anomaly ) => ( anomaly.sheet !== null && anomaly.sheet !== undefined )
+        || Object.keys( NAMED_BY ).some( ( detail ) => anomaly.details && anomaly.details[ detail ] !== undefined ) );
+    for ( const row of mappable ? rows : [] ) {
         const source = JSON.parse( row.data ).source;
         if ( source && !bySource.has( at( source.sheet, source.row ) ) ) {
             bySource.set( at( source.sheet, source.row ), row.item_no );

@@ -16,6 +16,7 @@
  */
 
 const { checkContent } = require( "@health-dev-portal/importer/check" );
+const { createAnomaly } = require( "@health-dev-portal/spec-model/anomalies" );
 const { compareContents } = require( "@health-dev-portal/spec-model/differences" );
 const { ANOMALY_LEVEL, SPEC_KIND, STAGE } = require( "@health-dev-portal/spec-model/kinds" );
 const { ConstraintError } = require( "#database" );
@@ -83,11 +84,19 @@ module.exports.startDevelopment = async ( db, store, spec ) => {
     return id;
 };
 
+// What an upload's content is written with, in its own batch, until its check replaces it: blocking, so that a submission
+// between the two is refused. Written with no anomaly at all, a submission there read none, and one whose batch came after the
+// check passed the stale guard, which a check that folds nothing back leaves as it was: the version went under review with a
+// blocking anomaly either way (plan 9b's final review, I1).
+const UNCHECKED = Object.freeze( [ createAnomaly( "unchecked-content", null ) ] );
+
 // Puts content into a spec's development version, started first when there is none: from its most advanced version, or, for a
 // spec that has none, from nothing. `content` is the version, or a function of what the development version holds now, read
 // after it exists, so that what an upload keeps is what the version holds when the write is made, not what it held before
 // another edit landed. It is made from the rows the write itself reads (`replaceContent`): read once beforehand as well,
-// CL011's 39,012 rows were read and decoded twice per upload (plan 9b, Task 4b).
+// CL011's 39,012 rows were read and decoded twice per upload (plan 9b, Task 4b). The content goes in blocked (`UNCHECKED`),
+// a version started from nothing as well, and the check that follows refuses a version that went under review meanwhile: the
+// approver reviews what was submitted.
 const intoDevelopment = async ( db, store, spec, kind, content, author, recorded ) => {
     const build = typeof content === "function" ? content : () => content;
     const found = await developing( db, spec );
@@ -97,14 +106,14 @@ const intoDevelopment = async ( db, store, spec, kind, content, author, recorded
     } else if ( await sourceOf( db, spec ) ) {
         id = await module.exports.startDevelopment( db, store, spec );
     } else {
-        id = await storeDevelopment( db, { spec: spec, kind: kind, content: { ...build( null ), version: null }, base: null } );
+        id = await storeDevelopment( db, { spec: spec, kind: kind, content: { ...build( null ), version: null }, anomalies: UNCHECKED, base: null } );
     }
     if ( typeof content === "function" ) {
-        await replaceContent( db, id, ( kept ) => ( { ...content( kept ), version: null } ), [], author, recorded );
+        await replaceContent( db, id, ( kept ) => ( { ...content( kept ), version: null } ), UNCHECKED, author, recorded );
     } else {
-        await storeContent( db, id, { ...content, version: null }, [], author, recorded );
+        await storeContent( db, id, { ...content, version: null }, UNCHECKED, author, recorded );
     }
-    return { anomalies: await recheckVersion( db, store, id ) };
+    return { anomalies: await recheckVersion( db, store, id, { review: true } ) };
 };
 
 /**
@@ -123,7 +132,8 @@ const intoDevelopment = async ( db, store, spec, kind, content, author, recorded
  * @returns {Promise<{anomalies: import( "@health-dev-portal/spec-model/definitions" ).Anomaly[]}>} The development
  *     version's anomalies now.
  * @throws {TypeError} For no author, or a spec of another kind.
- * @throws {import( "#versions" ).UnderReviewError} When the development version is under review; nothing is written.
+ * @throws {import( "#versions" ).UnderReviewError} When the development version is under review; nothing is written. Also when it went
+ *     under review between the content and its check, whose result is then not written over what the approver reviews.
  * @public
  */
 module.exports.loadIntoDevelopment = async ( db, store, spec, version, options ) => {
@@ -291,7 +301,9 @@ module.exports.checkUpload = async ( db, store, spec, read ) => {
  * Loads an uploaded file into its spec's development version (design record §7.11; plan 9b), after `checkUpload` has shown
  * what it changes. The spec must exist and be of the file's kind: an upload makes no spec. A code list keeps from the
  * development version every list-level field the file does not carry. The edit log row is `{ upload: file }`, which
- * `lastUpload` reads back. The read's own anomalies are not stored: the version's are the check's, as after any edit.
+ * `lastUpload` reads back. The read's own anomalies are not stored: the version's are the check's, as after any edit. Until the
+ * check is written, the version holds one blocking `unchecked-content` anomaly in their place, so that it cannot be submitted
+ * with content nothing has checked (plan 9b's final review, I1).
  *
  * A module's workbook does not name its spec, so one can be loaded into any module spec; that is accepted (all ten public
  * workbooks were measured in Task 3), and the studio shows what it would change first.
@@ -306,7 +318,8 @@ module.exports.checkUpload = async ( db, store, spec, read ) => {
  *     anomalies now.
  * @throws {UploadSpecError} For an unknown spec, a spec of another kind, the nomenclatures, or a file that could not be read; nothing is written.
  * @throws {TypeError} For no author, or no file.
- * @throws {import( "#versions" ).UnderReviewError} When the development version is under review; nothing is written.
+ * @throws {import( "#versions" ).UnderReviewError} When the development version is under review; nothing is written. Also when it went
+ *     under review between the content and its check, as `loadIntoDevelopment` says.
  * @public
  */
 module.exports.loadUpload = async ( db, store, spec, read, options ) => {

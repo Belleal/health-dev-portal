@@ -225,8 +225,9 @@ const EDITED = Object.freeze( [ STAGE.DEVELOPMENT, STAGE.IMPLEMENTATION ] );
 
 // `author` is the person editing, or `null` for the portal's own recheck — which still runs on a version under review,
 // since approved changes reach it there (§7.4). `along` is what another write must hold in the edit's own batch, or `null`
-// (`applyEditsWith`).
-const edit = async ( db, store, versionId, edits, author, along = null ) => {
+// (`applyEditsWith`). `review` refuses a version under review, as a person's edit is refused: an upload's own recheck asks it,
+// so that one landing after a submission does not rewrite what the approver reviews (plan 9b's final review, I1).
+const edit = async ( db, store, versionId, edits, author, along = null, review = author !== null ) => {
     for ( let attempt = 1; attempt <= ATTEMPTS; attempt += 1 ) {
         // Before each attempt: a guard of `along` that refused the last one is named here, by the check's own error.
         if ( along !== null ) {
@@ -242,7 +243,7 @@ const edit = async ( db, store, versionId, edits, author, along = null ) => {
         if ( !EDITED.includes( version.stage ) ) {
             throw new TypeError( `Version ${ versionId } is in ${ version.stage }: only a version in development or implementation is edited (design record §7.4).` );
         }
-        if ( author && version.release_status === RELEASE_STATUS.REVIEW ) {
+        if ( review && version.release_status === RELEASE_STATUS.REVIEW ) {
             throw new UnderReviewError( versionId );
         }
         if ( version.content_hash === null ) {
@@ -271,7 +272,7 @@ const edit = async ( db, store, versionId, edits, author, along = null ) => {
             await db.batch( [
                 ...guardStatements( versionId ),
                 // Checked again under the lock a submission takes too: an edit computed before it and sent after it is refused.
-                ...( author ? [ reviewStatement( versionId ) ] : [] ),
+                ...( review ? [ reviewStatement( versionId ) ] : [] ),
                 staleStatement( versionId, version.content_hash, version.next_item_no ),
                 ...edits.filter( ( one ) => one.op !== "insert" ).map( ( one ) => editStatement( versionId, one.item, one.revision ) ),
                 ...( along === null ? [] : along.guards ),
@@ -370,14 +371,18 @@ module.exports.applyEditsWith = async ( db, store, versionId, edits, options, al
 
 /**
  * Checks a development version as it stands and writes what the check gives: its derived parts and its anomalies. The
- * workbook route and a carried change call it after they write content.
+ * workbook route and a carried change call it after they write content. A carried change's check still lands on a version
+ * under review, since approved changes reach it there (design record §7.4, §7.8); an upload's asks `review`, and is refused
+ * there instead, so that what the approver reviews is what was submitted (plan 9b's final review, I1).
  *
  * @method
  * @param {import( "#definitions" ).Database} db
  * @param {import( "#definitions" ).FileStore} store
  * @param {string} versionId
+ * @param {{review?: boolean}} [options] `review` refuses a version under review, in the batch as an edit does.
  * @returns {Promise<import( "@health-dev-portal/spec-model/definitions" ).Anomaly[]>}
  * @throws {TypeError} For a version in another stage than development or implementation.
+ * @throws {UnderReviewError} With `review`, when the version is under review; nothing is written.
  * @public
  */
-module.exports.recheckVersion = async ( db, store, versionId ) => ( await edit( db, store, versionId, [], null ) ).anomalies;
+module.exports.recheckVersion = async ( db, store, versionId, options = {} ) => ( await edit( db, store, versionId, [], null, null, options.review === true ) ).anomalies;

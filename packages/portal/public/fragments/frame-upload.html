@@ -92,8 +92,8 @@
                                 <template x-for="one in blocking" x-bind:key="one.id">
                                     <li>
                                         <span x-text="one.lead"></span>
-                                        <!-- The importer writes its messages in English. -->
-                                        <span lang="en" x-text="one.message"></span>
+                                        <!-- The importer writes its messages in English; a type the studio names itself is in the screen's language. The line says which. -->
+                                        <span x-bind:lang="one.lang" x-text="one.message"></span>
                                     </li>
                                 </template>
                             </ul>
@@ -109,7 +109,7 @@
                                 <template x-for="one in warnings" x-bind:key="one.id">
                                     <li>
                                         <span x-text="one.lead"></span>
-                                        <span lang="en" x-text="one.message"></span>
+                                        <span x-bind:lang="one.lang" x-text="one.message"></span>
                                     </li>
                                 </template>
                             </ul>

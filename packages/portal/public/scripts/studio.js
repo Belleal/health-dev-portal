@@ -541,12 +541,16 @@
 
     // An anomaly as one line of a list, on the Upload screen and on the Development screen: its level, where in the file it was found,
     // and the importer's message. The level is written, so that the split between blocking and warning is never told by colour alone.
+    // The importer writes its messages in English (HEL-55); a type the studio names itself, such as the data layer's `unchecked-content`,
+    // which stands in for a check not yet written, is said by its label in the screen's language, and marked as that language.
     const anomalyLine = ( anomaly, index ) => {
         const label = ( key, fallback ) => Alpine.store( "tiApplication" ).getLabel( key, fallback );
         const level = anomaly.level === "blocking" ? label( "studio.upload.level.blocking", "Blocking" ) : label( "studio.upload.level.warning", "Warning" );
         const place = [ [ "studio.upload.sheet", anomaly.sheet ], [ "studio.upload.row", anomaly.row ], [ "studio.upload.column", anomaly.column ] ]
             .filter( ( [ , value ] ) => value !== null && value !== undefined && value !== "" ).map( ( [ key, value ] ) => `${ label( key, "" ) } ${ String( value ) }` );
-        return { id: index, lead: `${ level }${ place.length > 0 ? ` (${ place.join( ", " ) })` : "" }:`, message: String( anomaly.message || anomaly.type || "" ) };
+        const named = label( `studio.anomaly.${ String( anomaly.type || "" ) }`, "" );
+        return { id: index, lead: `${ level }${ place.length > 0 ? ` (${ place.join( ", " ) })` : "" }:`, message: named || String( anomaly.message || anomaly.type || "" ),
+            lang: named ? ( document.documentElement.lang || "bg" ) : "en" };
     };
 
     // How many anomalies of one level the Upload screen lists: thousands would hold the page while Alpine draws them, and

@@ -146,10 +146,10 @@ module.exports.lockRelease = ( releaseId ) => ( { sql: "UPDATE releases SET stat
 module.exports.releaseIs = ( releaseId, status ) => ( { sql: "INSERT INTO write_guards ( reason ) SELECT 'stale' FROM releases WHERE id = ? AND status <> ?",
     params: [ releaseId, status ] } );
 
-// Each version of a round locked, then checked unchanged since its changelog was taken (§7.4); a version entering the
-// release is checked, under its lock, to be in no release yet.
+// Each version of a round locked, then checked unchanged since its changelog was taken (§7.4) and free of blocking anomalies;
+// a version entering the release is checked, under its lock, to be in no release yet.
 const lockedRound = ( round, entering ) => round.flatMap( ( row ) => [ ...guardStatements( row.id ), staleStatement( row.id, row.content_hash ),
-    ...( entering.includes( row ) ? [ unreleased( row.id ) ] : [] ) ] );
+    unblocked( row.id ), ...( entering.includes( row ) ? [ unreleased( row.id ) ] : [] ) ] );
 
 // The round and each version's changelog as submitted (§7.4).
 const roundStatements = async ( db, releaseId, roundNo, round, author ) => {
@@ -167,6 +167,14 @@ const roundStatements = async ( db, releaseId, roundNo, round, author ) => {
 // the first look, and on PostgreSQL both committed while the check ran before the lock (final review of plan 6b, I1).
 const unreleased = ( versionId ) => ( { sql: "INSERT INTO write_guards ( reason ) SELECT 'stale' FROM versions WHERE id = ? AND release_id IS NOT NULL",
     params: [ versionId ] } );
+
+// A version with no blocking anomaly, checked under its lock, which comes first in the batch. The read before the batch gives
+// the reasons a person is shown; this check is what holds. An upload writes its content and then its check in two batches, and a
+// blocking anomaly that appeared after that read, with the content hash unchanged, let a submission through: an upload of
+// unchanged content blocks until its check lands, and a check that folds nothing back keeps the hash (plan 9b's final review, I1).
+// Refused as stale, the submission is read again, and refused then by name.
+const unblocked = ( versionId ) => ( { sql: `INSERT INTO write_guards ( reason ) SELECT 'stale' FROM versions WHERE id = ?
+    AND EXISTS ( SELECT 1 FROM anomalies WHERE version_id = ? AND level = ? )`, params: [ versionId, versionId, ANOMALY_LEVEL.BLOCKING ] } );
 
 // Runs a submission's batch, again from the start when a write came in between.
 const retrying = async ( db, attempt ) => {
