@@ -16,8 +16,8 @@
  */
 
 const crypto = require( "node:crypto" );
-// The model's own comparison of an item's fields: kept here as a copy, the data layer's idea of an unchanged item could
-// drift from the changelog's (review of plan 9b, Task 4b).
+// The model's own comparison of an item's fields, shared from the model rather than copied here, so the data layer's idea of
+// an unchanged item cannot drift from the changelog's (review of plan 9b, Task 4b).
 const { itemKeys, sameValue } = require( "@health-dev-portal/spec-model/differences" );
 const { SPEC_KIND } = require( "@health-dev-portal/spec-model/kinds" );
 const { decodeRows } = require( "#items" );

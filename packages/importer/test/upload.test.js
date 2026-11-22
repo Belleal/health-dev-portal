@@ -62,6 +62,9 @@ const refusedFor = ( reason ) => ( error ) => {
     return true;
 };
 const types = ( anomalies ) => anomalies.map( ( anomaly ) => anomaly.type );
+// Refused by the worker's own scan for a DTD, whose cause names the part, and not by a parser further on: saxes refuses an entity it was
+// not given too, and a test that took any `format` could not tell the two apart (plan 9b's final review).
+const declaresDoctype = ( part ) => ( error ) => refusedFor( REFUSAL.FORMAT )( error ) && error.cause !== undefined && error.cause.message === `${ part } declares a DOCTYPE.`;
 
 // A server the tests point external entities and formulas at: a request reaching it would mean something was fetched.
 const listener = () => {
@@ -303,11 +306,25 @@ describe( "readUpload", { concurrency: true }, () => {
             const list = await withEntity( await workbookBytes( [ listSheet( "CL001", ENTRIES ) ] ), "xl/worksheets/sheet1.xml", "worksheet",
                 ( xml ) => xml.replace( /<c r="B5"([^>]*?) t="s"([^>]*)><v>\d+<\/v><\/c>/, "<c r=\"B5\"$1 t=\"inlineStr\"$2><is><t>&file;&net;</t></is></c>" ) );
             assert.match( await ( await JSZip.loadAsync( list ) ).file( "xl/worksheets/sheet1.xml" ).async( "string" ), /<t>&file;&net;<\/t>/ );
-            await assert.rejects( readUpload( list, { spec: "CL001", kind: "code-list", fileName: "CL001.xlsx" } ), refusedFor( REFUSAL.FORMAT ) );
+            // Refused by the scan, which names the part, and not left to the parser, whose refusal would say something else.
+            await assert.rejects( readUpload( list, { spec: "CL001", kind: "code-list", fileName: "CL001.xlsx" } ), declaresDoctype( "xl/worksheets/sheet1.xml" ) );
             // …and in a module's shared strings, read by the full reader.
             const module = await withEntity( await workbookBytes( moduleSheets() ), "xl/sharedStrings.xml", "sst", ( xml ) => xml.replace( ">Header<", ">&file;&net;<" ) );
             assert.match( await ( await JSZip.loadAsync( module ) ).file( "xl/sharedStrings.xml" ).async( "string" ), />&file;&net;</ );
-            await assert.rejects( readUpload( module, { spec: "e-prescription", kind: "module", fileName: "e-prescription.xlsx" } ), refusedFor( REFUSAL.FORMAT ) );
+            await assert.rejects( readUpload( module, { spec: "e-prescription", kind: "module", fileName: "e-prescription.xlsx" } ), declaresDoctype( "xl/sharedStrings.xml" ) );
+            assert.equal( server.hits, 0 );
+        } );
+
+        // exceljs routes a part by a pattern it matches anywhere in the name (`xl/worksheets/sheet(\d+)[.]xml`), so a part named
+        // `sheet9.xml.x` is parsed as a worksheet. The scan, anchored at the name's end, passed it by (plan 9b's final review).
+        it( "scans every part exceljs would parse, whatever follows its .xml", async () => {
+            const zip = await JSZip.loadAsync( await workbookBytes( [ listSheet( "CL001", ENTRIES ) ] ) );
+            const xml = await zip.file( "xl/worksheets/sheet1.xml" ).async( "string" );
+            zip.file( "xl/worksheets/sheet9.xml.x", xml.replace( /^(<\?xml[^>]*\?>)/, `$1<!DOCTYPE worksheet [<!ENTITY net SYSTEM "${ address }">]>` ) );
+            const bytes = await zip.generateAsync( { type: "nodebuffer", compression: "DEFLATE" } );
+            for ( const [ kind, spec, fileName ] of [ [ "code-list", "CL001", "CL001.xlsx" ], [ "module", "e-prescription", "e-prescription.xlsx" ] ] ) {
+                await assert.rejects( readUpload( bytes, { spec: spec, kind: kind, fileName: fileName } ), declaresDoctype( "xl/worksheets/sheet9.xml.x" ), kind );
+            }
             assert.equal( server.hits, 0 );
         } );
 
@@ -324,7 +341,7 @@ describe( "readUpload", { concurrency: true }, () => {
             assert.equal( Buffer.from( padded ).indexOf( "<!DOCTYPE" ), 16 * 1024 - 4 );
             zip.file( "xl/styles.xml", padded, { compression: "STORE" } );
             await assert.rejects( readUpload( await zip.generateAsync( { type: "nodebuffer", compression: "DEFLATE" } ), { spec: "CL001", kind: "code-list",
-                fileName: "CL001.xlsx" } ), refusedFor( REFUSAL.FORMAT ) );
+                fileName: "CL001.xlsx" } ), declaresDoctype( "xl/styles.xml" ) );
             assert.equal( server.hits, 0 );
         } );
 

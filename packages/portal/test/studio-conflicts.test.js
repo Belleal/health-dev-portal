@@ -36,7 +36,8 @@ const { productionContent } = require( "./support/seed" );
 const { loadEntries } = require( "@health-dev-portal/data/changelog" );
 const { loadIntoDevelopment } = require( "@health-dev-portal/data/development" );
 const { EVERY_SPEC, ROLE } = require( "@health-dev-portal/data/staff" );
-const { loadItems } = require( "@health-dev-portal/data/versions" );
+const { loadItems, loadVersion } = require( "@health-dev-portal/data/versions" );
+const { codeListCsv } = require( "@health-dev-portal/spec-model/downloads" );
 const catalogue = require( "../studio/labels.json" );
 
 const labelOf = ( key ) => key.split( "." ).reduce( ( node, part ) => ( node ? node[ part ] : undefined ), catalogue );
@@ -65,6 +66,17 @@ describe( "A conflict as the screen shows it", () => {
             [ { name: "key", base: "8", upstream: null, now: null }, { name: "since", base: "1.0.0", upstream: null, now: null } ] );
         // The same fields on every side: no field is listed.
         assert.deepEqual( conflictOf( { id: "c3", version: "v1", key: "element:P001:a#1", revision: 2, base: { a: 1 }, upstream: { a: 1 }, current: { a: 2 }, now: { a: 1 } } ).fields, [] );
+    } );
+
+    // Where an item was read, where it sits, and what is derived from a condition's text are fields the model never compares
+    // (`compareContents`); compared here, every conflict listed `source` after an upload (plan 9b's final review).
+    it( "lists no field the model never compares, as where an item was read", () => {
+        const { conflictOf } = require( "#studio/conflicts" );
+        const side = ( row, extra ) => ( { key: "7", description: { bg: "а", en: "a" }, source: { sheet: "CL030", row: row }, depth: row, path: `p${ row }`, parsed: { row: row },
+            printed: `r${ row }`, ...extra } );
+        const shown = conflictOf( { id: "c4", version: "v1", key: "entry:7#1", revision: 2, base: side( 5 ), upstream: side( 6, { description: { bg: "а", en: "b" } } ),
+            current: side( 7 ), now: side( 2 ) } );
+        assert.deepEqual( shown.fields.map( ( field ) => field.name ), [ "description" ] );
     } );
 } );
 
@@ -247,6 +259,22 @@ describe( "Conflicts", { skip: !SEEDED && "build the seed first: npm run fixture
         assert.match( JSON.parse( description.now ).bg, /по-късно качване/, "the person's value is the one the upload left" );
         await answerOf( await resolve( "editor", { conflict: seen.id, choose: "current", revision: seen.revision } ), "kept mine" );
         assert.deepEqual( ( await entryOf( made.version, made.conflicts[ 0 ].current.key ) ).description, JSON.parse( description.now ), "what was shown is what was kept" );
+    } );
+
+    // The route to combining the two sides is an upload (design §6.5). A file's rows are not the workbook's, so every entry's `source` changes
+    // with it: compared as the screen once compared the sides, each conflict listed `source` beside the field that does differ.
+    it( "after an upload through the route, a conflict lists only the fields that differ, never where the entry was read", async () => {
+        const made = await data( ( db, store ) => conflicted( db, store, "CL048" ) );
+        const content = await data( async ( db ) => ( await loadVersion( db, made.version ) ).content );
+        const editor = sessions.get( "editor" );
+        const uploaded = await fetch( `${ portal.url }/app/upload/CL048?step=load`, { method: "POST", redirect: "manual",
+            headers: { accept: "application/json", "content-type": "application/octet-stream", "x-upload-name": encodeURIComponent( "CL048.csv" ), cookie: editor.cookie,
+                "x-xsrf-token": editor.token, origin: portal.url }, body: Buffer.from( codeListCsv( content ) ) } );
+        assert.equal( uploaded.status, 200, await uploaded.clone().text() );
+        const [ seen ] = ( await conflictsOf( made.version ) ).conflicts;
+        const [ before ] = made.conflicts;
+        assert.notDeepEqual( ( await entryOf( made.version, before.current.key ) ).source, before.base.source, "the upload moved the entry's source" );
+        assert.deepEqual( seen.fields.map( ( field ) => field.name ), [ "description" ] );
     } );
 
     it( "combined is refused until plan 10", async () => {

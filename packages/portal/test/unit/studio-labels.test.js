@@ -45,6 +45,23 @@ describe( "The studio's labels", () => {
         }
     } );
 
+    // Two Bulgarian labels were wrong on screen: one glossed "издание" with the English "(release)", and one wrote "във" before a word that
+    // does not start with в or ф, where Bulgarian writes "в" (plan 9b's final review, deferred minors).
+    it( "no Bulgarian label glosses a word in English, or writes \"във\" where Bulgarian writes \"в\"", () => {
+        const found = [];
+        for ( const [ key, value ] of leavesOf( catalogue ) ) {
+            if ( /\brelease\b/i.test( value.bg ) ) {
+                found.push( `${ key }: ${ value.bg }` );
+            }
+            for ( const [ , next ] of value.bg.matchAll( /(?:^|[\s(„])[Вв]ъв\s+(\S)/gu ) ) {
+                if ( !/[ВвФф]/u.test( next ) ) {
+                    found.push( `${ key }: ${ value.bg }` );
+                }
+            }
+        }
+        assert.deepEqual( found, [] );
+    } );
+
     it( "every key a studio fragment names is in the catalogue", () => {
         const keys = new Set( leavesOf( catalogue ).map( ( [ key ] ) => key ) );
         const directory = path.join( __dirname, "..", "..", "public", "fragments" );

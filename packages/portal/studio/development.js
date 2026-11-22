@@ -181,8 +181,9 @@ module.exports.developmentView = async ( db, session, language = "bg" ) => {
  *     rules (`released`, `blocking`, `conflict`, `open`, `nothing`) that keep it from being submitted, and `elsewhere` those that keep another
  *     version of its returned release out (`blocking`, `conflict`); both are none when `canSubmit`.
  * @throws {TiException} `E_SEC_UNAUTHORIZED_ACCESS` (403) for a person who reads no development version, or not this spec's;
- *     `E_WEB_INVALID_REQUEST_BODY` 422 with no spec or an offset that is not a whole number up to 2,147,483,647, and 404 with
- *     `studio.refused.no-version` when the spec has no development version.
+ *     `E_WEB_INVALID_REQUEST_BODY` 422 with no spec or an offset that is not a whole number up to 2,147,483,647, 404 with
+ *     `studio.refused.no-version` when the spec has no development version, and 422 with `studio.refused.release-abandoned` when its
+ *     release was abandoned between the reads.
  * @public
  */
 module.exports.developmentVersionView = async ( db, session, spec, language = "bg", offset = undefined ) => {
@@ -202,9 +203,13 @@ module.exports.developmentVersionView = async ( db, session, spec, language = "b
     // A version in no release goes in by `submitRelease`'s check; one in a returned release goes back by `submitRound`'s, which has no
     // `released` rule. Both checks are the data layer's, so that no rule is kept here.
     const returned = found.release !== null && found.release.status === RELEASE_STATUS.RETURNED;
+    // A release abandoned between `listDevelopment` and this read is said by name, as the release screen says it: unwrapped, the data layer's
+    // TypeError for it was a 500 here alone (plan 9b's final review, deferred minors).
+    const asked = ( returned ? resubmissionRefusals( db, found.release.id ) : submissionRefusals( db, found.version ) ).catch( ( error ) => {
+        throw refusalOf( error );
+    } );
     const [ anomalies, page, conflicts, refusals ] = await Promise.all( [ loadAnomalies( db, found.version ),
-        loadEntryPage( db, found.version, { offset: from, limit: module.exports.ENTRIES_PAGE } ), listConflicts( db, found.version ),
-        returned ? resubmissionRefusals( db, found.release.id ) : submissionRefusals( db, found.version ) ] );
+        loadEntryPage( db, found.version, { offset: from, limit: module.exports.ENTRIES_PAGE } ), listConflicts( db, found.version ), asked ] );
     const own = editorSpecsOf( session );
     return {
         version: found.version,

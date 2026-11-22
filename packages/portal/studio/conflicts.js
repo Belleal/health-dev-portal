@@ -27,6 +27,7 @@ const exceptions = require( "@ti-engine/core/exceptions" );
 const { findConflict, listConflicts, resolveConflict } = require( "@health-dev-portal/data/carry" );
 const { listDevelopment } = require( "@health-dev-portal/data/development" );
 const { EditConflictError } = require( "@health-dev-portal/data/editing" );
+const { NEVER_COMPARED, canonical, sameValue } = require( "@health-dev-portal/spec-model/differences" );
 const { RELEASE_STATUS } = require( "@health-dev-portal/spec-model/kinds" );
 const { isRevision } = require( "#studio/development" );
 const { refusalOf, refuse } = require( "#studio/refusals" );
@@ -48,19 +49,9 @@ const CHOICES = Object.freeze( [ "upstream", "current", "combined" ] );
 // approved" overwrote the uploaded value unseen (Task 9's review, I1).
 const SIDES = Object.freeze( [ "base", "upstream", "now" ] );
 
-// A value written out with its object keys in one order: two sides that hold the same fields in another order hold the same value, and must
-// compare, and read, alike.
-const canonical = ( value ) => {
-    if ( Array.isArray( value ) ) {
-        return `[${ value.map( canonical ).join( "," ) }]`;
-    }
-    if ( isObject( value ) ) {
-        return `{${ Object.keys( value ).sort().map( ( key ) => `${ JSON.stringify( key ) }:${ canonical( value[ key ] ) }` ).join( "," ) }}`;
-    }
-    return JSON.stringify( value );
-};
-// A value in one line, as a person reads it: a text as itself, anything else as compact JSON. An empty text would show as nothing at all, so
-// it is written as JSON too.
+// A value in one line, as a person reads it: a text as itself, anything else as compact JSON with its keys in the model's one order, so that
+// two sides holding the same fields in another order read alike. An empty text would show as nothing at all, so it is written as JSON too.
+// The model's own writing and comparison, not a copy of them: a third copy compared fields the model never compares (plan 9b's final review).
 const textOf = ( value ) => typeof value === "string" && value !== "" ? value : canonical( value );
 
 // Whether a version is with the approver: its conflicts are its editor's to settle once it is returned, and the data layer refuses it meanwhile.
@@ -70,7 +61,9 @@ const underReview = ( release ) => release !== null && release.status === RELEAS
  * A conflict as the screen shows it: the item's key, the revision a choice is made against, and each of the item's own fields that is not
  * the same on all three sides, with its value on each side in one line: before the approved change (`base`), after it (`upstream`), and in
  * development now (`now`), which is what both choices act on. A side that lacks the field, or the whole item, has `null`. An item whose
- * fields are the same on every side lists none.
+ * fields are the same on every side lists none. The sides are compared as the model compares content (`compareContents`): by `sameValue`,
+ * and never in the fields it leaves out (`NEVER_COMPARED`), such as `source`, which every upload changes, since a file's rows are not the
+ * workbook's.
  *
  * @method
  * @param {import( "@health-dev-portal/data/definitions" ).Conflict} conflict As `listConflicts` gives it.
@@ -81,8 +74,13 @@ const underReview = ( release ) => release !== null && release.status === RELEAS
 module.exports.conflictOf = ( conflict ) => {
     const sides = Object.fromEntries( SIDES.map( ( side ) => [ side, isObject( conflict[ side ] ) ? conflict[ side ] : null ] ) );
     const valueOn = ( side, name ) => ( sides[ side ] !== null && Object.hasOwn( sides[ side ], name ) ) ? sides[ side ][ name ] : undefined;
-    const names = [ ...new Set( SIDES.flatMap( ( side ) => sides[ side ] === null ? [] : Object.keys( sides[ side ] ) ) ) ];
-    const differs = ( name ) => new Set( SIDES.map( ( side ) => valueOn( side, name ) === undefined ? undefined : canonical( valueOn( side, name ) ) ) ).size > 1;
+    const names = [ ...new Set( SIDES.flatMap( ( side ) => sides[ side ] === null ? [] : Object.keys( sides[ side ] ) ) ) ].filter( ( name ) => !NEVER_COMPARED.includes( name ) );
+    // A side that lacks the field differs from one that has it; those that have it differ when the model's comparison says they do.
+    const differs = ( name ) => {
+        const values = SIDES.map( ( side ) => valueOn( side, name ) );
+        const present = values.filter( ( value ) => value !== undefined );
+        return present.length !== values.length || present.some( ( value ) => !sameValue( value, present[ 0 ] ) );
+    };
     return {
         id: conflict.id,
         key: conflict.key,

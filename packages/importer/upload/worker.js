@@ -53,8 +53,10 @@ const WORKBOOK_PART = "xl/workbook.xml";
 // The parts a reader parses as XML. A DTD is where external entities live, and no workbook needs one (Excel writes
 // none), so one is refused before any parser sees it, as an XSD's is (xsd-reader.js). exceljs' parser, saxes, also
 // refuses an entity it was not given (measured: "undefined entity", nothing fetched), but that is a library's
-// behaviour, and the refusal here holds whatever a later version does.
-const XML_PART = /\.(?:xml|rels|vml)$/i;
+// behaviour, and the refusal here holds whatever a later version does. Matched anywhere in the name, as exceljs matches
+// a part to route it (`xl/worksheets/sheet(\d+)[.]xml`, unanchored, in both its readers): anchored at the end, a part
+// named `sheet9.xml.x` was parsed as a worksheet and never scanned (plan 9b's final review).
+const XML_PART = /\.(?:xml|rels|vml)/i;
 const DOCTYPE = Buffer.from( "<!DOCTYPE" );
 const CODE_LIST_SHEET = /^CL[A-Z0-9]+$/;
 

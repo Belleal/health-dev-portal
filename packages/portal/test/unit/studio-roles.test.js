@@ -90,7 +90,8 @@ describe( "The studio's roles", () => {
     } );
 
     it( "editorSpecs without studio:editor grants nothing", () => {
-        // A failed refresh clears the roles and leaves the specs at their last value (studio/session.js).
+        // The specs are not trusted without the role, whatever cleared it: a session that still holds them, and no longer the role, grants
+        // nothing by them.
         for ( const specs of [ null, [ "CL009" ] ] ) {
             const session = { user: { roles: [ "studio:reader" ] }, studio: { key: "local:ana", editorSpecs: specs } };
             assert.deepEqual( editorSpecsOf( session ), [] );

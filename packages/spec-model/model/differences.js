@@ -24,9 +24,29 @@ const NON_BREAKING = CHANGE_CATEGORY.NON_BREAKING;
 // what the item says, so none is compared.
 const NEVER_COMPARED = new Set( [ "source", "depth", "path", "changedInVersion", "parsed", "printed" ] );
 
-// The same value, whatever order its keys were written in: an edited item and an imported one differ in key order, and so
-// do an item's stored data and the same item edited.
-const canonical = ( value ) => {
+/**
+ * An item's fields that are never compared: where it was read or sits, the tab colour's claim, and what is derived from a
+ * condition's text, none of which is what the item says. A screen that sets an item's sides beside each other leaves them out
+ * as the changelog does: a conflict listed `source` after every upload, since a file's rows are not the workbook's (plan 9b's
+ * final review).
+ *
+ * @type {ReadonlyArray<string>}
+ * @public
+ */
+module.exports.NEVER_COMPARED = Object.freeze( [ ...NEVER_COMPARED ] );
+
+/**
+ * A value written out with every object's keys sorted and `undefined` written as `null`: the same value, whatever order its
+ * keys were written in. An edited item and an imported one differ in key order, and so do an item's stored data and the same
+ * item edited. `sameValue` gives the answer comparing two of these would; a screen writes a value so, to show it as the model
+ * compares it.
+ *
+ * @method
+ * @param {*} value
+ * @returns {string}
+ * @public
+ */
+const canonical = module.exports.canonical = ( value ) => {
     if ( Array.isArray( value ) ) {
         return `[${ value.map( canonical ).join( "," ) }]`;
     }

@@ -262,10 +262,11 @@
                                     <dd class="ti-development-category" x-text="one.categoryText"></dd>
                                     <dt x-text-label="studio.development.origin">Origin</dt>
                                     <dd x-text="one.originText"></dd>
-                                    <dt x-text-label="studio.development.before">Before</dt>
-                                    <dd><code x-text="one.before"></code></dd>
-                                    <dt x-text-label="studio.development.after">After</dt>
-                                    <dd><code x-text="one.after"></code></dd>
+                                    <!-- An entry an editor added has no values before and after: two empty ones are not drawn. -->
+                                    <dt x-show="one.hasValues" x-text-label="studio.development.before">Before</dt>
+                                    <dd x-show="one.hasValues"><code x-text="one.before"></code></dd>
+                                    <dt x-show="one.hasValues" x-text-label="studio.development.after">After</dt>
+                                    <dd x-show="one.hasValues"><code x-text="one.after"></code></dd>
                                 </dl>
                                 <template x-if="isEditable()">
                                     <div>

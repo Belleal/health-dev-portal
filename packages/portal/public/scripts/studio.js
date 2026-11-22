@@ -910,6 +910,19 @@
         const uploadText = ( upload ) => upload === null || upload === undefined ? label( "studio.development.no-upload", "Nothing uploaded" )
             : `${ String( upload.by ) }, ${ String( upload.atText ) }, ${ upload.file === null || upload.file === undefined ? label( "studio.development.no-file", "no file recorded" ) : String( upload.file ) }`;
         const targetText = ( target ) => ( target === null || target === undefined ) ? "" : `${ String( target.kind ) } ${ String( target.identity || "" ) }`.trim();
+        // What heads an entry: the item it is about, or for one an editor added, which is about none, its category and the start of its text,
+        // in the screen's language first. Its ID headed it before, a UUID nobody reads (Task 7's browser check).
+        const headingOf = ( entry ) => {
+            const target = targetText( entry.target );
+            if ( target !== "" ) {
+                return `${ label( "studio.development.entry", "Change" ) }: ${ target }`;
+            }
+            const texts = document.documentElement.lang === "en" ? [ entry.textEn, entry.textBg ] : [ entry.textBg, entry.textEn ];
+            const text = nullable( texts.find( ( one ) => !isBlank( nullable( one ) ) ) ).trim().replace( /\s+/g, " " );
+            const start = text.length > 60 ? `${ text.slice( 0, 60 ).trimEnd() }…` : text;
+            const category = label( `studio.development.categories.${ entry.category }`, String( entry.category ) );
+            return `${ label( "studio.development.entry", "Change" ) }: ${ category }${ start === "" ? "" : ` · ${ start }` }`;
+        };
         // What an entry shows beside its text, written whole so that the template reads one list: the marks make a state visible
         // in words, as a colour alone would not.
         const refreshRow = ( row, categories ) => {
@@ -933,13 +946,15 @@
             textEn: nullable( entry.textEn ),
             dropped: entry.dropped === true,
             flagged: entry.flagged === true,
-            heading: `${ label( "studio.development.entry", "Change" ) }: ${ targetText( entry.target ) || String( entry.id ) }`,
+            heading: headingOf( entry ),
             // Focus lands here when "Show more" draws the entry first among those it adds.
             headingId: `ti-development-entry-${ entry.id }`,
             originText: label( `studio.development.origins.${ entry.origin }`, String( entry.origin ) ),
             targetText: targetText( entry.target ),
             before: nullable( entry.before ),
             after: nullable( entry.after ),
+            // An entry an editor added has neither: two empty values say nothing, so they are not drawn.
+            hasValues: nullable( entry.before ) !== "" || nullable( entry.after ) !== "",
             bgId: `ti-development-bg-${ entry.id }`,
             enId: `ti-development-en-${ entry.id }`,
             categoryId: `ti-development-category-${ entry.id }`,

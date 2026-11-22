@@ -38,7 +38,7 @@
             "stale": { "bg": "Някой друг промени това, след като го отворихте. Заредете отново и повторете промяната.", "en": "Someone else changed this after you opened it. Reload it and make the change again." },
             "submit": {
                 "stage": { "bg": "Версия не е в разработка и не може да се подаде.", "en": "A version is not in development and cannot be submitted." },
-                "released": { "bg": "Версия вече е във версия на изданието (release) и не може да се подаде отново.", "en": "A version is already in a release and cannot be submitted again." },
+                "released": { "bg": "Версия вече е в издание и не може да се подаде отново.", "en": "A version is already in a release and cannot be submitted again." },
                 "spec": { "bg": "Изданието вече съдържа версия на същата спецификация.", "en": "The release already holds a version of the same spec." },
                 "blocking": { "bg": "Версия има блокираща аномалия: поправете я, преди да подадете.", "en": "A version has a blocking anomaly: fix it before submitting." },
                 "conflict": { "bg": "Версия има неразрешен конфликт с одобрена промяна: разрешете го първо.", "en": "A version has an open conflict with an approved change: settle it first." },
@@ -81,7 +81,7 @@
             "change-category": { "bg": "Тази категория на промяна не е позната.", "en": "That change category is not known." },
             "entry-twice": { "bg": "Един запис не се поправя два пъти в едно записване.", "en": "An entry is not corrected twice in one save." },
             "entry-unchanged": { "bg": "Поправката не променя нищо.", "en": "The correction changes nothing." },
-            "entry-elsewhere": { "bg": "Този запис не е във тази версия.", "en": "That entry is not in this version." },
+            "entry-elsewhere": { "bg": "Този запис не е в тази версия.", "en": "That entry is not in this version." },
             "version-not-editable": { "bg": "Само версия в разработка или внедряване се редактира.", "en": "Only a version in development or implementation is edited." },
             "version-no-content": { "bg": "Версията няма съдържание за редактиране.", "en": "The version has no content to edit." },
             "column-with-entries": { "bg": "Колона не се променя, докато списъкът има записи: стойностите следват колоните по място.", "en": "A column is not changed while the list has entries: each entry's values follow the columns by place." },

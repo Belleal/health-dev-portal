@@ -86,9 +86,9 @@ module.exports.sessionRolesOf = ( grants ) => {
 module.exports.isStudioAdmin = ( roles ) => module.exports.ADMIN_ROLES.some( ( role ) => roles.includes( role ) );
 
 /**
- * Refuses anyone who is not an admin. It reads the roles, never `session.studio.editorSpecs`, which a failed refresh
- * leaves at its last value. A fragment's `roles` gate only the HTML, so every JSON view and service of an admin screen
- * calls this itself.
+ * Refuses anyone who is not an admin. It reads the roles, never `session.studio.editorSpecs`: the specs are not trusted
+ * without the role, whatever cleared it. A fragment's `roles` gate only the HTML, so every JSON view and service of an
+ * admin screen calls this itself.
  *
  * @method
  * @param {Object} session
@@ -117,9 +117,9 @@ const forbidden = () => exceptions.raise( exceptions.exceptionCode.E_SEC_UNAUTHO
 module.exports.isEditor = ( roles ) => roles.includes( SESSION_ROLE.editor );
 
 /**
- * The specs a session may edit. `session.studio.editorSpecs` is only read for someone who holds `studio:editor`: a failed
- * refresh clears the roles and leaves the specs at their last value, and a limit read without the role would grant
- * what the role no longer does.
+ * The specs a session may edit. `session.studio.editorSpecs` is only read for someone who holds `studio:editor`: the specs
+ * are not trusted without the role, whatever cleared it, since a limit read without the role would grant what the role no
+ * longer does. A refresh that fails clears the specs as well (`session.js`); this does not depend on it.
  *
  * @method
  * @param {Object} session

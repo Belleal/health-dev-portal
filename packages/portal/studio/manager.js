@@ -127,8 +127,8 @@ class StudioManager extends TiWebAppManager {
             return {
                 name: ( session && session.user && session.user.name ) || "",
                 roles: roles,
-                // `null` is an editor of every spec, which is not the same as none. Only an editor has any: the session can still hold
-                // the last read's specs after a refresh failed, and the roles are what that failure clears.
+                // `null` is an editor of every spec, which is not the same as none. Only an editor has any: the specs are not trusted
+                // without the role, whatever cleared it.
                 editorSpecs: ( session && session.studio && roles.includes( SESSION_ROLE.editor ) ) ? session.studio.editorSpecs : [],
                 admin: isStudioAdmin( roles )
             };

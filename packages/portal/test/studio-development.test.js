@@ -419,6 +419,40 @@ describe( "The Development screen and the changelog's save", { skip: !SEEDED && 
         }
     } );
 
+    // The version view finds the version's release in one read and asks the release in another. Abandoned between them, the release met a
+    // TypeError there that nothing named, a 500, where the release screen names it (plan 9b's final review, deferred minors; Task 7's ledger).
+    it( "a release abandoned between the version's reads is said by name, never a 500", async () => {
+        const { developmentVersionView } = require( "#studio/development" );
+        const release = ( await versionOf( "CL008" ) ).release;
+        assert.equal( release.status, "returned" );
+        const session = { user: { roles: [ "studio:editor" ] }, studio: { key: "local:editor", editorSpecs: null } };
+        await withDatabase( async ( db ) => {
+            let abandoned = false;
+            // The release is abandoned just before the second read asks it, as another editor's withdrawal of its last version would.
+            const racing = new Proxy( db, { get: ( target, name ) => {
+                if ( name !== "get" ) {
+                    return typeof target[ name ] === "function" ? target[ name ].bind( target ) : target[ name ];
+                }
+                return async ( sql, params ) => {
+                    if ( !abandoned && sql.startsWith( "SELECT id, status FROM releases WHERE id = ?" ) ) {
+                        abandoned = true;
+                        await target.run( "UPDATE releases SET status = 'abandoned' WHERE id = ?", [ release.id ] );
+                    }
+                    return target.get( sql, params );
+                };
+            } } );
+            try {
+                await assert.rejects( developmentVersionView( racing, session, "CL008", "en" ), ( error ) => {
+                    assert.deepEqual( [ error.httpCode, error.data && error.data.details ], [ 422, "studio.refused.release-abandoned" ], `${ error.name }: ${ error.message }` );
+                    return true;
+                } );
+                assert.ok( abandoned, "the release was abandoned between the reads" );
+            } finally {
+                await db.run( "UPDATE releases SET status = 'returned' WHERE id = ?", [ release.id ] );
+            }
+        } );
+    } );
+
     // A register update changes every entry of a list, and the changelog holds one entry each: drawn whole, CL011's would be 39,005 forms on
     // one screen (plan 9b's final review, I2). The view gives a page of a hundred, in the changelog's own order, which is the published order.
     it( "a version's changelog comes a hundred entries at a time, in its order, with the total and the counts that need attention", async () => {
@@ -638,6 +672,15 @@ describe( "The Development screen and the changelog's save", { skip: !SEEDED && 
                 assert.equal( log[ 0 ].actor, "local:editor" );
                 assert.ok( JSON.parse( log[ 0 ].edits ).changelog.some( ( one ) => one.add ) );
                 assert.equal( await page.$$eval( "#ti-development-queued li", ( elements ) => elements.length ), 0, "the queue is emptied by the save" );
+                // Drawn once saved: headed by its category and the start of its text, never by its ID, and with no empty Before and After.
+                const drawn = await page.$eval( `#ti-development-entry-${ added.id }`, ( heading ) => {
+                    const item = heading.closest( "li" );
+                    const shown = ( element ) => element.offsetParent !== null;
+                    return { heading: heading.textContent, values: [ ...item.querySelectorAll( "dt" ) ].filter( shown ).map( ( term ) => term.textContent.trim() ) };
+                } );
+                assert.equal( drawn.heading, "Change: Breaking · A change added from the screen" );
+                assert.ok( !drawn.heading.includes( added.id ), "not its ID" );
+                assert.ok( !drawn.values.includes( "Before" ) && !drawn.values.includes( "After" ), drawn.values.join( "|" ) );
             } finally {
                 await browserContext.close();
             }
