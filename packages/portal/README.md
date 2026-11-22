@@ -91,7 +91,7 @@ resubmits, and settles conflicts (plan 9b; the approver's screens follow). Its d
   cannot take theirs away: it comes from configuration. Keep `TI_WEB_AUTH_ADMINS` set: it is the way back if every
   studio admin grant is removed.
 - **Upgrading.** Run `hdp-migrate` on the database before starting a new version of the portal: the portal does not
-  migrate when it starts. Two migrations so far need it:
+  migrate when it starts. Two migrations since the studio break something when they are missed:
   - `0006-staff` (plan 9a), before sign-in is switched on. Without it every sign-in is refused: the studio records each
     sign-in (`recordSignIn`) in a table that does not exist yet.
   - `0007-editors-round` (plan 9b) adds a revision to every changelog entry (`changelog_entries.revision`), which the
@@ -125,7 +125,7 @@ resubmits, and settles conflicts (plan 9b; the approver's screens follow). Its d
     submitted.
   - **Text no database column can store** is refused as not a file of this kind, at Check as at Load, and nothing is
     written: U+0000 anywhere in the file's text (a CSV's, or a workbook's, where `_x0000_` decodes to it), and an item's
-    key longer than 1,024 bytes (PostgreSQL's index rows stop at 2,704; staff-area design §10).
+    key longer than 1,024 bytes (PostgreSQL's index rows stop at 2,704 bytes, measured in record §10.1).
   - **Until its check is written**, a loaded version holds one blocking anomaly that says so ("the check has not been
     written yet"), in the screen's language, so that it cannot be submitted with content nothing has checked. The check
     replaces it a moment later; one that stays means the load did not finish, and the file is uploaded again.
