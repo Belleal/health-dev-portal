@@ -90,9 +90,15 @@ resubmits, and settles conflicts (plan 9b; the approver's screens follow). Its d
 - **The first admin** is whoever `TI_WEB_AUTH_ADMINS` names. They give everyone else a role on the People screen, which
   cannot take theirs away: it comes from configuration. Keep `TI_WEB_AUTH_ADMINS` set: it is the way back if every
   studio admin grant is removed.
-- **Upgrading.** A database made before the studio must run migration `0006-staff` (`hdp-migrate`) before sign-in is
-  switched on. Without it every sign-in is refused: the studio records each sign-in (`recordSignIn`) in a table that
-  does not exist yet.
+- **Upgrading.** Run `hdp-migrate` on the database before starting a new version of the portal: the portal does not
+  migrate when it starts. Two migrations so far need it:
+  - `0006-staff` (plan 9a), before sign-in is switched on. Without it every sign-in is refused: the studio records each
+    sign-in (`recordSignIn`) in a table that does not exist yet.
+  - `0007-editors-round` (plan 9b) adds a revision to every changelog entry (`changelog_entries.revision`), which the
+    studio saves a correction against, and the history of each setting (`setting_changes`). The public site needs it too:
+    a spec's changelog page and its comparison read every entry with its revision, and answer 500 without the column
+    (measured on a copy of the seed without it: `/bg/changes/e-prescription` and `/en/changes/CL008` answered 500, the spec
+    pages and the changes index 200; after `hdp-migrate`, all 200).
 - **Roles.** `reader`, `editor`, `approver` and `admin`, as in the design record §10.1. An editor may be limited to named
   specs. Roles are read on every request, so a change takes effect on the person's next one. Beyond the landing, which
   names the person and their roles: an admin has People, Settings and Environment status; an editor has Upload,
@@ -117,6 +123,12 @@ resubmits, and settles conflicts (plan 9b; the approver's screens follow). Its d
   - **A file that cannot be read whole** (a missing sheet or column, a key twice) is refused with what to mend, and
     nothing is written. A blocking anomaly the content check finds is saved with the version, and stops it being
     submitted.
+  - **Text no database column can store** is refused as not a file of this kind, at Check as at Load, and nothing is
+    written: U+0000 anywhere in the file's text (a CSV's, or a workbook's, where `_x0000_` decodes to it), and an item's
+    key longer than 1,024 bytes (PostgreSQL's index rows stop at 2,704; staff-area design §10).
+  - **Until its check is written**, a loaded version holds one blocking anomaly that says so ("the check has not been
+    written yet"), in the screen's language, so that it cannot be submitted with content nothing has checked. The check
+    replaces it a moment later; one that stays means the load did not finish, and the file is uploaded again.
 - **Upload limits.** A file of up to 35 MiB; a workbook's parts of up to 89.4 MiB once inflated; up to 40.3 s and 362 MB
   of heap to read it, in a worker thread; and two uploads at once, the next refused with "try again shortly". Each was
   measured on the largest real files (staff-area design §10). They are the service configuration's `upload` block
@@ -127,6 +139,10 @@ resubmits, and settles conflicts (plan 9b; the approver's screens follow). Its d
   conflicts and changelog. An editor of the spec corrects the changelog, all corrections in one save, and one made on an
   entry that has changed since is refused with the entry as it is now. An editor submits versions as a release, with a
   summary in both languages, and keeps the approved side or their own of each conflict.
+  - **A long changelog** comes a hundred entries at a time, in its own order, which is the order it is published in:
+    the screen says how many it shows of how many, and how many of all lack a translation or are flagged to check, and
+    **Show more** adds the next hundred after them, with focus on the first it adds. A save, or a conflict settled,
+    reads again as many pages as were shown, so the entry just corrected stays on the screen.
 - **Releases** (`/app/releases`) lists the releases a person may see, those returned to them first. On a returned
   release its editor resubmits it as a new round, or withdraws a version, which the screen asks about first. A release
   left empty is abandoned.
