@@ -43,10 +43,15 @@ const LF = 0x0A;
 // one is named, rather than every title after it read one place out.
 const KEY = "key";
 const TITLES = Object.freeze( [ KEY, "description_bg", "description_en", "display_bg", "display_en", "since", "valid_until" ] );
+// The layout's titles that `codeListCsv` writes after the list's own columns.
+const AFTER_COLUMNS = new Set( [ "since", "valid_until" ] );
 
 // What `codeListCsv` prefixes with an apostrophe, so that no spreadsheet runs the field as a formula (OWASP, CSV
-// injection). The apostrophe is taken off again only before one of these: anywhere else it is the field's own.
-const ESCAPED_FORMULA = /^'[=+\-@\t\r]/;
+// injection): a field that starts with one of these, or with apostrophes before one. One apostrophe is taken off again
+// only there: anywhere else it is the field's own. Before the writer escaped the second form, `'=x` of the list's own
+// read back as `=x` (CodeRabbit on PR 11). A file downloaded before then reads as it did but for a field starting with two
+// apostrophes or more before one of these; no text of the public lists' 59,356 entries starts with an apostrophe at all.
+const ESCAPED_FORMULA = /^'+[=+\-@\t\r]/;
 
 // The download writes a version as the model holds it, without the `v`; the template writes `v1.5.28`. Both are
 // canonical here, so a downloaded list reads back with no warning.
@@ -133,8 +138,11 @@ const isBlank = ( fields ) => fields.every( ( field ) => field === "" );
 // since no entry could then be read whole.
 function readHeader( titles, spec, anomalies ) {
     const at = new Map();
+    // The layout's titles before the list's columns are found by their first place, and those after them by their last, as the download
+    // writes them: a column of the list titled `since` came before the layout's own, and taken for it, each entry's version read as the
+    // column's value and the value as its version, with no anomaly (CodeRabbit on PR 11).
     titles.forEach( ( title, index ) => {
-        if ( title !== "" && !at.has( title ) ) {
+        if ( title !== "" && ( AFTER_COLUMNS.has( title ) || !at.has( title ) ) ) {
             at.set( title, index );
         }
     } );
@@ -186,8 +194,10 @@ const readVersion = ( text, source, anomalies ) => {
  *   keep them elsewhere). The loader takes each column's position from the development version, by title (plan 9b,
  *   Task 4); a position read from the file would report every such column as changed after a round trip that changed
  *   nothing. An anomaly still names the file's own cell;
- * - a field the download escaped with an apostrophe (one starting `=`, `+`, `-`, `@`, a tab or a carriage return) has
- *   the apostrophe taken off — so a value that itself starts with an apostrophe before one of those reads without it;
+ * - a field the download escaped with an apostrophe (one starting `=`, `+`, `-`, `@`, a tab or a carriage return, or
+ *   apostrophes before one) has that apostrophe taken off, and reads back whole: `'=x` of the list's own is written
+ *   `''=x`. A file downloaded before that escape reads as it did, but for a field starting with two apostrophes or more
+ *   before one of those, which loses one; none of the public lists' texts starts with an apostrophe;
  * - a line break inside a field reads as LF, as a cell's does.
  *
  * Each entry is checked as the sheet reader checks a row, with the same anomalies: a key that is not usable is skipped

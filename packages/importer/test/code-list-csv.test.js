@@ -79,6 +79,17 @@ describe( "readCodeListCsv", () => {
         assert.deepEqual( anomalies, [] );
     } );
 
+    // The download writes a list's own columns before `since` and `valid_until`. A column of the list titled as one of those came first, and
+    // taken for it, the entry's version read as the column's value and the value as the version, with no anomaly (CodeRabbit on PR 11).
+    it( "reads back a list whose own column is titled as a field the layout writes after it", () => {
+        const list = { ...LIST, columns: [ { title: "since", column: 6 }, { title: "valid_until", column: 7 } ],
+            entries: STORED.map( ( one, index ) => ( { ...one, values: [ `${ index }.0.0`, index % 2 ? "колона" : null ] } ) ) };
+        const { codeList, anomalies } = read( codeListCsv( { list: list } ) );
+        assert.deepEqual( withoutSource( codeList.entries ), withoutSource( list.entries ) );
+        assert.deepEqual( titles( codeList.columns ), [ "since", "valid_until" ] );
+        assert.deepEqual( anomalies, [] );
+    } );
+
     it( "carries only what the layout carries: the list's ID is the spec's, and its name, notes, flags and column positions are not set", () => {
         const { codeList } = read( download() );
         assert.deepEqual( Object.keys( codeList ).sort(), [ "columns", "entries", "id", "source" ] );
@@ -102,6 +113,19 @@ describe( "readCodeListCsv", () => {
         const { codeList } = read( csv( [ HEADER, [ "1", "'-тест", "'=x", "'a", "a'", "'@", "", "" ] ] ) );
         assert.deepEqual( [ codeList.entries[ 0 ].description, codeList.entries[ 0 ].display, codeList.entries[ 0 ].values ],
             [ { bg: "-тест", en: "=x" }, { bg: "'a", en: "a'" }, [ "@" ] ] );
+    } );
+
+    // A value of the list's own that starts with an apostrophe before a formula character was written as it was, and read back without its
+    // apostrophe, as if the download had escaped it: `'=x` came back `=x` (CodeRabbit on PR 11). Escaped as a formula is, it reads back
+    // whole. No text of the 59,356 entries in the public lists starts with an apostrophe at all (cr11-apostrophe-scan.txt), so no file
+    // downloaded before reads otherwise.
+    it( "reads back a value that starts with apostrophes before a formula character, as the download wrote it", () => {
+        const own = [ "'=x", "''-1", "'a", "=x", "'", "'''@home" ];
+        const list = { ...LIST, columns: [ { title: "NHIF Code", column: 6 } ],
+            entries: own.map( ( text, index ) => entry( `${ 2001 + index }`, { description: { bg: text, en: null }, display: { bg: null, en: text }, values: [ text ] } ) ) };
+        const { codeList, anomalies } = read( codeListCsv( { list: list } ) );
+        assert.deepEqual( anomalies, [] );
+        assert.deepEqual( codeList.entries.map( ( one ) => [ one.description.bg, one.display.en, one.values[ 0 ] ] ), own.map( ( text ) => [ text, text, text ] ) );
     } );
 
     it( "refuses text that is not CSV: a quote that never closes, or text after one", () => {
