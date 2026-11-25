@@ -56,17 +56,32 @@ const canonical = module.exports.canonical = ( value ) => {
     return JSON.stringify( value === undefined ? null : value );
 };
 
+// Whether an array has a hole, which `canonical` writes as nothing.
+const sparse = ( array ) => {
+    for ( let index = 0; index < array.length; index += 1 ) {
+        if ( !( index in array ) ) {
+            return true;
+        }
+    }
+    return false;
+};
+
 // Found without writing either value out: written out, every field of CL011's 39,005 entries on both sides took 0.27 s of
 // a changelog refresh's 0.5 s, and an upload's comparison of stored data 1.4 s (plan 9b, Task 4b). Keys are compared as
 // sets, as their sorted lists are; an array with a hole, which `canonical` writes as nothing, and two primitives that
-// differ are left to `canonical` itself, so the answer is always the one `canonical` gives.
+// differ are left to `canonical` itself, so the answer is always the one `canonical` gives. Arrays of other lengths differ,
+// unless one has a hole: `[]` and an array of one hole both write out as "[]", and the length alone said they differed
+// (CodeRabbit on PR 11).
 const same = ( a, b ) => {
     if ( a === b ) {
         return true;
     }
     if ( Array.isArray( a ) || Array.isArray( b ) ) {
-        if ( !Array.isArray( a ) || !Array.isArray( b ) || a.length !== b.length ) {
+        if ( !Array.isArray( a ) || !Array.isArray( b ) ) {
             return false;
+        }
+        if ( a.length !== b.length ) {
+            return ( sparse( a ) || sparse( b ) ) && canonical( a ) === canonical( b );
         }
         for ( let index = 0; index < a.length; index += 1 ) {
             if ( !( index in a ) || !( index in b ) ) {
