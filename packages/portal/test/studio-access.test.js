@@ -358,13 +358,15 @@ describe( "The studio's access", { skip: !SEEDED && "build the seed first: npm r
             let corrections = 0;
 
             const data = ( work ) => withPortalData( portal, work );
-            // Everything an editor's write touches: each version's content and release, the edit log, the changelog, the conflicts, and the
-            // releases with their rounds and events.
+            // Everything an editor's write touches: each version's content and release, its anomalies, the edit log, the changelog, the
+            // conflicts with what each holds, and the releases with their rounds and events. A conflict by its ID alone, and no anomaly, let a
+            // refused request that rewrote either pass as having written nothing (CodeRabbit on PR 11).
             const snapshot = () => data( async ( db ) => JSON.stringify( [
                 await db.all( "SELECT id, stage, content_hash, release_id FROM versions ORDER BY id" ),
+                await db.all( "SELECT version_id, anomaly_no, item_no, type, level, message, details FROM anomalies ORDER BY version_id, anomaly_no" ),
                 await db.all( "SELECT version_id, edit_no FROM edit_log ORDER BY version_id, edit_no" ),
                 await db.all( "SELECT id, revision, category, text_bg, text_en, dropped FROM changelog_entries ORDER BY id" ),
-                await db.all( "SELECT id FROM conflicts ORDER BY id" ),
+                await db.all( "SELECT id, version_id, item_key, base_data, upstream_data, current_data, created_at FROM conflicts ORDER BY id" ),
                 await db.all( "SELECT id, status FROM releases ORDER BY id" ),
                 await db.all( "SELECT id, round_no, decision FROM rounds ORDER BY id" ),
                 await db.all( "SELECT round_id, version_id FROM round_versions ORDER BY round_id, version_id" ),

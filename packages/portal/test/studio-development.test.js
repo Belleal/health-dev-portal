@@ -190,6 +190,8 @@ describe( "The Development screen and the changelog's save", { skip: !SEEDED && 
         const { entries } = await versionOf( "CL009" );
         const [ first, second ] = entries;
         const before = await snapshot( "CL009" );
+        const logOf = async () => withDatabase( async ( db ) => db.all( "SELECT edit_no, actor, edits FROM edit_log WHERE version_id = ? ORDER BY edit_no", [ await versionId( "CL009" ) ] ) );
+        const logged = ( await logOf() ).map( ( row ) => row.edit_no );
         const response = await save( "editor", { version: await versionId( "CL009" ), corrections: [
             { entry: first.id, revision: first.revision, textEn: "Corrected in English", textBg: "Поправено на български" },
             { entry: second.id, revision: second.revision, category: "breaking" }
@@ -203,10 +205,12 @@ describe( "The Development screen and the changelog's save", { skip: !SEEDED && 
         assert.equal( now.get( second.id ).category, "breaking" );
         assert.equal( now.get( first.id ).revision, first.revision + 1 );
         assert.equal( now.get( second.id ).revision, second.revision + 1 );
-        // One batch: one edit-log row, by the person's key, and none of the other entries touched.
-        const log = await withDatabase( async ( db ) => db.all( "SELECT actor, edits FROM edit_log WHERE version_id = ? ORDER BY edit_no DESC", [ await versionId( "CL009" ) ] ) );
-        assert.equal( log[ 0 ].actor, "local:editor" );
-        assert.equal( JSON.parse( log[ 0 ].edits ).changelog.length, 2 );
+        // One batch: exactly one new edit-log row, by the person's key, holding both corrections, and none of the other entries touched. The
+        // newest row alone, and a snapshot that grew, let a second row pass unseen (CodeRabbit on PR 11).
+        const added = ( await logOf() ).filter( ( row ) => !logged.includes( row.edit_no ) );
+        assert.equal( added.length, 1, "one edit-log row" );
+        assert.equal( added[ 0 ].actor, "local:editor" );
+        assert.deepEqual( JSON.parse( added[ 0 ].edits ).changelog.map( ( one ) => one.entry ).sort(), [ first.id, second.id ].sort() );
         assert.equal( ( await snapshot( "CL009" ) ).length > before.length, true );
         for ( const entry of entries.slice( 2 ) ) {
             assert.equal( now.get( entry.id ).revision, entry.revision, "an entry the save did not name is as it was" );

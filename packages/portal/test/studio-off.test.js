@@ -141,8 +141,16 @@ describe( "The studio with no sign-in method", { skip: !SEEDED && "build the see
             "x-upload-name": "CL009.csv" }, body: Buffer.alloc( 2 * 1024 * 1024, 0x61 ) } );
         const none = await answerOf( await ask( "/bg/nope", init() ) );
         assert.deepEqual( [ none[ 0 ], none[ 5 ] ], [ 404, 4001 ] );
-        for ( const path of [ "/app/upload/CL009?step=check", "/app/upload/CL009?step=load", "/app/upload/nomenclatures?step=load" ] ) {
-            assert.deepEqual( await answerOf( await ask( path, init() ) ), none, path );
+        // The same answer alone would hold for a route that read the whole file first, so the route's reader is watched too: it is never
+        // called (CodeRabbit on PR 11). The route calls it through the module's exports, which is what is watched.
+        const read = mock.method( require( "#studio/upload" ), "readBody" );
+        try {
+            for ( const path of [ "/app/upload/CL009?step=check", "/app/upload/CL009?step=load", "/app/upload/nomenclatures?step=load" ] ) {
+                assert.deepEqual( await answerOf( await ask( path, init() ) ), none, path );
+            }
+            assert.equal( read.mock.callCount(), 0, "no file was read" );
+        } finally {
+            read.mock.restore();
         }
     } );
 
