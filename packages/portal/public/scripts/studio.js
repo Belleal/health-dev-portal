@@ -860,11 +860,11 @@
                         this.statusText = `${ label( "studio.upload.checked", "Checked, and nothing written:" ) } ${ target }. ${ this.changesText }. ${ this.countsText }.`;
                         return undefined;
                     }
-                    // Loaded: the same file is not loaded again without a new check.
-                    const changes = this.checkedChanges;
+                    // Loaded: the same file is not loaded again without a new check. A load answers no counts of its own, and the check's are
+                    // not shown as the load's: they said "added 1" for an entry another editor's load had added in between (CodeRabbit on PR 11).
                     this.checked = null;
                     this.checkedChanges = null;
-                    this.show( `${ label( "studio.upload.loaded", "Loaded into development:" ) } ${ target }`, changes, data.anomalies );
+                    this.show( `${ label( "studio.upload.loaded", "Loaded into development:" ) } ${ target }`, null, data.anomalies );
                     this.statusText = `${ label( "studio.upload.loaded", "Loaded into development:" ) } ${ target }. ${ this.countsText }.`;
                     return this.load();
                 } ).catch( ( error ) => {
@@ -1049,6 +1049,8 @@
             // The open version's conflicts with approved changes, as `conflictRowOf` lays them out, and whether this person may settle them.
             conflicts: [],
             conflictsEditable: false,
+            // Whether the last read of the conflicts was answered: an empty list after a failed one is not "none left".
+            conflictsRead: true,
 
             init() {
                 whenInitialized( this, () => this.load() );
@@ -1335,7 +1337,15 @@
                 } );
                 return this.readPage( 0 ).then( ( data ) => {
                     this.lay( data );
-                    return more( 1 ).then( () => Number( data.conflicts || 0 ) > 0 ? this.readConflicts() : this.layConflicts( null ) );
+                    return more( 1 ).then( () => {
+                        if ( Number( data.conflicts || 0 ) > 0 ) {
+                            return this.readConflicts();
+                        }
+                        // The version itself says it has none: that is a read that found none.
+                        this.conflictsRead = true;
+                        this.layConflicts( null );
+                        return undefined;
+                    } );
                 } ).then( () => {
                     this.reading = false;
                 } ).catch( ( error ) => {
@@ -1403,11 +1413,14 @@
                 } );
             },
 
-            // The open version's conflicts. A failed read leaves the section out and says so, without closing the version.
+            // The open version's conflicts. A failed read leaves the section out and says so, without closing the version; `conflictsRead`
+            // remembers it, so that an empty section is never taken for a version with none left.
             readConflicts() {
                 return Alpine.store( "tiApplication" ).sendRequest( `/app/conflicts?version=${ encodeURIComponent( this.version ) }` ).then( ( result ) => {
+                    this.conflictsRead = true;
                     this.layConflicts( ( result && result.data && typeof result.data === "object" ) ? result.data : {} );
                 } ).catch( ( error ) => {
+                    this.conflictsRead = false;
                     this.layConflicts( null );
                     reportFailure( error );
                 } );
@@ -1460,7 +1473,10 @@
                 Alpine.store( "tiApplication" ).sendRequest( "/app/conflict-resolve", "POST", { conflict: one.id, choose: choose, item: one.item, revision: one.revision } )
                     .then( () => this.read( this.pages ).then( () => {
                         const kept = choose === "upstream" ? label( "studio.development.kept-approved", "Kept the approved for" ) : label( "studio.development.kept-mine", "Kept yours for" );
-                        const left = this.conflicts.length === 0 ? ` ${ label( "studio.development.conflicts-none-left", "No conflicts are left." ) }` : "";
+                        // None left is said only of a read that found none: an empty section after a failed read was announced as none left
+                        // while the version still had one (CodeRabbit on PR 11).
+                        const left = !this.conflictsRead ? ` ${ label( "studio.development.conflicts-unread", "The conflicts could not be read again: open the version again to see what is left." ) }`
+                            : this.conflicts.length === 0 ? ` ${ label( "studio.development.conflicts-none-left", "No conflicts are left." ) }` : "";
                         this.statusText = `${ kept } ${ one.key }.${ left }`;
                         this.focusConflictAt( at );
                     } ) )
@@ -1936,6 +1952,15 @@
                 openScreenFocused( "releases", [ `ti-releases-open-${ this.id }`, "ti-releases-list-title", "ti-releases-mine-title" ] );
             },
 
+            // A write has landed: what the screen offered was read before it, so nothing is offered until the release is read again. A read
+            // that failed after a resubmission left Resubmit and Withdraw on a release then under review (CodeRabbit on PR 11); `lay` gives them
+            // back from a read, and opening the release again is the retry.
+            landed() {
+                this.editable = false;
+                this.canResubmit = false;
+                this.versions = this.versions.map( ( one ) => ( { ...one, canWithdraw: false } ) );
+            },
+
             // Asks before withdrawing, in the page: the question names the version and says whether the release would be left empty.
             askWithdraw( id ) {
                 const one = this.versions.find( ( version ) => version.id === id );
@@ -1971,6 +1996,7 @@
                 Alpine.store( "tiApplication" ).sendRequest( "/app/version-withdraw", "POST", { version: one.id, release: this.id, abandons: one.abandons } ).then( ( result ) => {
                     const abandoned = Boolean( result && result.data && result.data.abandoned );
                     this.confirming = null;
+                    this.landed();
                     return this.load().then( () => {
                         this.statusText = `${ one.specText }: ${ abandoned ? label( "studio.release.withdrawn-abandoned", "withdrawn from the release, and the release, left with none, was abandoned." )
                             : label( "studio.release.withdrawn", "withdrawn from the release, and back in development." ) }`;
@@ -1991,6 +2017,7 @@
                 this.statusText = label( "studio.release.resubmitting", "Resubmitting…" );
                 Alpine.store( "tiApplication" ).sendRequest( "/app/release-resubmit", "POST", { release: this.id } ).then( ( result ) => {
                     const round = Number( ( result && result.data && result.data.round ) || 0 );
+                    this.landed();
                     return this.load().then( () => {
                         this.statusText = `${ label( "studio.release.resubmitted", "Sent back for review as round" ) } ${ round }.`;
                         focusFirst( this, [ "ti-release-title" ] );

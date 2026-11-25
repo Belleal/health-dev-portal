@@ -731,6 +731,30 @@ describe( "Submit, my releases, and the release screen's editor side", { skip: !
             }
         } );
 
+        // Resubmitted, the release is under review; the read after it failed, and the screen went on offering Resubmit and Withdraw on the
+        // state from before the write (CodeRabbit on PR 11). Actions are taken away once a write lands, and given back by a read alone.
+        it( "offers no action from before a resubmission when the release cannot be read again", { timeout: 90000 }, async ( context ) => {
+            if ( skip !== null ) {
+                context.skip( skip );
+                return;
+            }
+            const { release } = await data( ( db, store ) => returnedRelease( db, store, [ "CL025", "CL026" ] ) );
+            const { context: browserContext, page } = await open( "editor", `/app/release?id=${ release }`, "#ti-release-resubmit" );
+            try {
+                assert.equal( ( await page.$$( "#ti-release-versions button" ) ).length, 2, "each version offers Withdraw" );
+                await page.route( ( url ) => url.pathname === "/app/release", ( route ) => route.fulfill( { status: 500, contentType: "application/json; charset=utf-8",
+                    body: JSON.stringify( { isSuccessful: false, message: "failed", exception: { code: 5000, label: "system.exceptions.5000", httpCode: 500, data: {} } } ) } ) );
+                await page.click( "#ti-release-resubmit" );
+                await page.waitForFunction( () => document.querySelector( "#ti-release-status" ).textContent.includes( "round 2" ) );
+                assert.equal( ( await releaseOf( release ) ).status, "review", "the write landed" );
+                // Counted, never compared as handles: a failed assertion on an element handle spent minutes describing it.
+                assert.equal( ( await page.$$( "#ti-release-resubmit" ) ).length, 0, "no Resubmit for a release now under review" );
+                assert.deepEqual( await page.$$eval( "#ti-release-versions button", ( elements ) => elements.map( ( element ) => element.id ) ), [], "no Withdraw either" );
+            } finally {
+                await browserContext.close();
+            }
+        } );
+
         it( "opens a release from the list with focus on its title, and goes back with focus on its row's Open", { timeout: 90000 }, async ( context ) => {
             if ( skip !== null ) {
                 context.skip( skip );

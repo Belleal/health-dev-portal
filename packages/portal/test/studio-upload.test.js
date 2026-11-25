@@ -109,12 +109,18 @@ describe( "The upload route", { skip: !SEEDED && "build the seed first: npm run 
             await db.close();
         }
     };
-    // Everything an upload could write: each version's stage and content, every edit and every changelog entry.
+    // Everything an upload could write: each version's stage and content, every edit and every changelog entry, and what the development
+    // versions, the only ones an upload writes into, hold of anomalies and changelog. Counts alone let a refused upload that rewrote an anomaly
+    // or an entry in place pass as having written nothing (CodeRabbit on PR 11).
     const snapshot = () => withDatabase( async ( db ) => JSON.stringify( [
         await db.all( "SELECT id, spec_id, stage, content_hash, release_id FROM versions ORDER BY id" ),
         await db.all( "SELECT version_id, edit_no FROM edit_log ORDER BY version_id, edit_no" ),
         ( await db.get( "SELECT COUNT( * ) AS n FROM changelog_entries" ) ).n,
-        ( await db.get( "SELECT COUNT( * ) AS n FROM releases" ) ).n
+        ( await db.get( "SELECT COUNT( * ) AS n FROM releases" ) ).n,
+        await db.all( `SELECT a.version_id, a.anomaly_no, a.item_no, a.type, a.level, a.message, a.details FROM anomalies a JOIN versions v ON v.id = a.version_id
+            WHERE v.stage = 'development' ORDER BY a.version_id, a.anomaly_no` ),
+        await db.all( `SELECT e.id, e.revision, e.position_no, e.difference_key, e.category, e.text_bg, e.text_en, e.dropped, e.flagged FROM changelog_entries e
+            JOIN versions v ON v.id = e.version_id WHERE v.stage = 'development' ORDER BY e.id` )
     ] ) );
 
     // A file sent as the Upload screen sends it: its bytes, its name percent-encoded, the session's token in the header.
@@ -702,10 +708,24 @@ describe( "The upload route", { skip: !SEEDED && "build the seed first: npm run 
             hold.release();
             await page.waitForFunction( () => !document.querySelector( "#ti-upload-load" ).disabled );
             assert.equal( await page.$eval( "#ti-upload-work", ( element ) => element.getAttribute( "aria-busy" ) ), null );
+            // The load held as the check was: a CL011 load takes 10-17 s on PostgreSQL (Task 4c), and only a held answer shows what the screen
+            // says meanwhile (CodeRabbit on PR 11).
             const loaded = answerOf( page, "load" );
+            const holdLoad = await held( page, "load" );
             await twice( page, "confirmLoad" );
+            try {
+                await holdLoad.arrived;
+                assert.equal( await page.$eval( "#ti-upload-work", ( element ) => element.getAttribute( "aria-busy" ) ), "true", "busy while it loads" );
+                assert.equal( await statusText( page ), labels.upload[ "working-load" ].bg );
+                assert.deepEqual( [ await disabled( page, "#ti-upload-check" ), await disabled( page, "#ti-upload-load" ) ], [ true, true ], "both held while it loads" );
+            } finally {
+                holdLoad.release();
+            }
             await loaded;
             await page.waitForFunction( ( text ) => document.querySelector( "#ti-upload-status" ).textContent.includes( text ), labels.upload.loaded.bg );
+            // A load answers no counts of its own: the check's, shown under "Loaded", said "added 1" for an entry another editor's load had
+            // already added in between (CodeRabbit on PR 11).
+            assert.doesNotMatch( await page.$eval( "#ti-upload-result", ( element ) => element.textContent ), new RegExp( labels.upload.added.bg ), "no counts from the check" );
             assert.deepEqual( sent, [ "/app/upload/CL008 check", "/app/upload/CL008 load" ], "each step once" );
             const recorded = await withDatabase( async ( db ) => lastUpload( db, ( await findVersion( db, "CL008", { stage: "development" } ) ).id ) );
             assert.equal( recorded.file.name, name );

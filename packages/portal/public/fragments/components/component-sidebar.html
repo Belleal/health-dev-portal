@@ -56,11 +56,11 @@
         <template x-if="isEditor()">
             <a href="/app/upload" class="ti-sidebar-item" x-bind:class="{ active: active === 'upload' }"
                x-text-label:data-tip="studio.nav.upload" x-text-label:aria-label="studio.nav.upload"
-               data-tip="Upload a workbook" aria-label="Upload a workbook" @click.prevent="navigate( 'upload', 'upload' )">
+               data-tip="Upload a file" aria-label="Upload a file" @click.prevent="navigate( 'upload', 'upload' )">
                 <span class="ti-sidebar-item-icon">
                     <span class="ti-icon folder md" aria-hidden="true"></span>
                 </span>
-                <span class="ti-sidebar-item-label" x-text-label="studio.nav.upload">Upload a workbook</span>
+                <span class="ti-sidebar-item-label" x-text-label="studio.nav.upload">Upload a file</span>
             </a>
         </template>
         <template x-if="isAdmin()">

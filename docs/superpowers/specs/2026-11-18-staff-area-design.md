@@ -275,7 +275,7 @@ Sidebar (what a person sees depends on their roles)
   Опашка / Queue                 every role
   Издания / Releases             editor, reader, approver
   Версии в разработка / Development versions   editor, reader, approver
-  Качване / Upload a workbook    editor
+  Качване / Upload a file        editor
   Хора / People                  admin
   Настройки / Settings           admin
   Състояние на средите / Environment status   admin

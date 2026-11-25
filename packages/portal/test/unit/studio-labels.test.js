@@ -124,4 +124,16 @@ describe( "The studio's labels", () => {
             }
         }
     } );
+
+    // Upload takes a code list's CSV as well as a workbook: named "Upload a workbook", the entry told an editor holding a CSV it was not for
+    // them (CodeRabbit on PR 11). The screen itself says which files it reads.
+    it( "the Upload entry and its title name no one kind of file, and the sidebar's own text is the label's", () => {
+        for ( const label of [ catalogue.interface.topbar.upload, catalogue.studio.nav.upload ] ) {
+            assert.doesNotMatch( label.en, /workbook|CSV/i );
+            assert.doesNotMatch( label.bg, /работна книга|CSV/i );
+        }
+        const sidebar = fs.readFileSync( path.join( __dirname, "..", "..", "public", "fragments", "components", "component-sidebar.html" ), "utf8" );
+        assert.equal( sidebar.includes( "Upload a workbook" ), false, "no fallback text says otherwise before the labels load" );
+        assert.ok( sidebar.includes( catalogue.studio.nav.upload.en ), "the fallback text is the English label" );
+    } );
 } );

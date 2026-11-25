@@ -517,6 +517,31 @@ describe( "Conflicts", { skip: !SEEDED && "build the seed first: npm run fixture
             }
         } );
 
+        // The choice is settled and the version read again, but its conflicts cannot be: the section emptied by the failed read was announced
+        // as "No conflicts are left" while one was (CodeRabbit on PR 11). None left is said only of a read that found none.
+        it( "says the conflicts could not be read again, never that none are left, when the read after a choice fails", { timeout: 120000 }, async ( context ) => {
+            if ( skip !== null ) {
+                context.skip( skip );
+                return;
+            }
+            const made = await data( ( db, store ) => conflicted( db, store, "CL049", { items: 2 } ) );
+            const { context: browserContext, page } = await opened( "editor", "CL049" );
+            try {
+                await page.route( ( url ) => url.pathname === "/app/conflicts", ( route ) => route.fulfill( { status: 500, contentType: "application/json; charset=utf-8",
+                    body: JSON.stringify( { isSuccessful: false, message: "failed", exception: { code: 5000, label: "system.exceptions.5000", httpCode: 500, data: {} } } ) } ) );
+                const [ , mine ] = await buttonsOf( page );
+                await page.click( `#${ mine.id }` );
+                await page.waitForFunction( () => document.querySelector( "#ti-development-status" ).textContent.includes( "Kept yours" ) );
+                const status = await textOf( page, "#ti-development-status" );
+                assert.doesNotMatch( status, new RegExp( labelOf( "studio.development.conflicts-none-left" ).en ), status );
+                assert.match( status, new RegExp( labelOf( "studio.development.conflicts-unread" ).en ), status );
+                assert.match( await textOf( page, "#ti-development-version" ), /Open conflicts with approved changes: 1/, "the version still counts one" );
+                assert.equal( ( await conflictsOf( made.version ) ).conflicts.length, 1, "one is left" );
+            } finally {
+                await browserContext.close();
+            }
+        } );
+
         it( "settles nothing while the changelog has corrections not saved, and loses none of them", { timeout: 120000 }, async ( context ) => {
             if ( skip !== null ) {
                 context.skip( skip );

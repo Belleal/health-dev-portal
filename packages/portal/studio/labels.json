@@ -5,7 +5,7 @@
             "releases": { "bg": "Издания", "en": "Releases" },
             "release": { "bg": "Издание", "en": "Release" },
             "development": { "bg": "Версии в разработка", "en": "Development versions" },
-            "upload": { "bg": "Качване", "en": "Upload a workbook" },
+            "upload": { "bg": "Качване", "en": "Upload a file" },
             "people": { "bg": "Хора", "en": "People" },
             "settings": { "bg": "Настройки", "en": "Settings" },
             "environment-status": { "bg": "Състояние на средата", "en": "Environment status" }
@@ -105,7 +105,7 @@
             "home": { "bg": "Начало", "en": "Home" },
             "releases": { "bg": "Издания", "en": "Releases" },
             "development": { "bg": "Версии в разработка", "en": "Development versions" },
-            "upload": { "bg": "Качване", "en": "Upload a workbook" },
+            "upload": { "bg": "Качване", "en": "Upload a file" },
             "people": { "bg": "Хора", "en": "People" },
             "settings": { "bg": "Настройки", "en": "Settings" },
             "environment": { "bg": "Състояние на средата", "en": "Environment status" },
@@ -334,6 +334,7 @@
             "kept-approved": { "bg": "Запазено е одобреното за", "en": "Kept the approved for" },
             "kept-mine": { "bg": "Запазено е вашето за", "en": "Kept yours for" },
             "conflicts-none-left": { "bg": "Не остават конфликти.", "en": "No conflicts are left." },
+            "conflicts-unread": { "bg": "Конфликтите не можаха да се прочетат отново: отворете версията отново, за да видите кои остават.", "en": "The conflicts could not be read again: open the version again to see what is left." },
             "conflict-stale": { "bg": "Този конфликт се е променил, след като го отворихте: показано е новото му състояние. Изберете отново.", "en": "This conflict changed after you opened it: its newer state is shown. Choose again." },
             "conflict-gone": { "bg": "Този конфликт вече е разрешен.", "en": "This conflict was settled already." }
         },
