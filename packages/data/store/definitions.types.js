@@ -111,6 +111,8 @@
  * @property {Object|null} current In development, when the change came; nothing updates it after.
  * @property {Object|null} now In development now: what both choices act on, and what a screen shows as the editor's side;
  *     `null` when development does not have it.
+ * @property {number|null} item The development item's number now, which a choice names with its revision: another item put
+ *     under the same key can reach the same revision; `null` when development does not have it.
  * @property {number|null} revision The development item's revision now, which a choice is made against; `null` when
  *     development does not have it.
  */

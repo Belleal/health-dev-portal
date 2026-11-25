@@ -58,7 +58,7 @@ const textOf = ( value ) => typeof value === "string" && value !== "" ? value : 
 const underReview = ( release ) => release !== null && release.status === RELEASE_STATUS.REVIEW;
 
 /**
- * A conflict as the screen shows it: the item's key, the revision a choice is made against, and each of the item's own fields that is not
+ * A conflict as the screen shows it: the item's key, the item and revision a choice is made against, and each of the item's own fields that is not
  * the same on all three sides, with its value on each side in one line: before the approved change (`base`), after it (`upstream`), and in
  * development now (`now`), which is what both choices act on. A side that lacks the field, or the whole item, has `null`. An item whose
  * fields are the same on every side lists none. The sides are compared as the model compares content (`compareContents`): by `sameValue`,
@@ -67,8 +67,8 @@ const underReview = ( release ) => release !== null && release.status === RELEAS
  *
  * @method
  * @param {import( "@health-dev-portal/data/definitions" ).Conflict} conflict As `listConflicts` gives it.
- * @returns {{id: string, key: string, revision: (number|null), fields: Array<{name: string, base: (string|null), upstream: (string|null), now: (string|null)}>}}
- *     The fields in the order the item first has them, from the base on.
+ * @returns {{id: string, key: string, item: (number|null), revision: (number|null), fields: Array<{name: string, base: (string|null), upstream: (string|null),
+ *     now: (string|null)}>}} The fields in the order the item first has them, from the base on.
  * @public
  */
 module.exports.conflictOf = ( conflict ) => {
@@ -84,6 +84,7 @@ module.exports.conflictOf = ( conflict ) => {
     return {
         id: conflict.id,
         key: conflict.key,
+        item: conflict.item,
         revision: conflict.revision,
         fields: names.filter( differs ).map( ( name ) => ( { name: name,
             ...Object.fromEntries( SIDES.map( ( side ) => [ side, valueOn( side, name ) === undefined ? null : textOf( valueOn( side, name ) ) ] ) ) } ) )
@@ -127,17 +128,18 @@ module.exports.conflictsView = async ( db, session, version ) => {
 };
 
 // The body of a choice, checked for the shape the screen sends and rebuilt from the fields it knows, so that nothing else reaches the data
-// layer, whose shape errors are `TypeError`s that `refusalOf` leaves a 500 on purpose. The revision is the one the conflict was shown with,
-// `null` for an item development lacks; the data layer checks it against the item for the approved side, which writes over it.
+// layer, whose shape errors are `TypeError`s that `refusalOf` leaves a 500 on purpose. The item and revision are those the conflict was shown
+// with, `null` for both where development lacks the item; the data layer checks them against the item for the approved side, which writes over
+// it. An item number is bounded as a revision is: both are int4 columns on PostgreSQL.
 const choiceBody = ( params ) => {
-    if ( !isObject( params ) || !hasOnly( params, [ "conflict", "choose", "revision" ] ) || !isId( params.conflict ) || !isText( params.choose )
-        || !( params.revision === null || isRevision( params.revision ) ) ) {
+    if ( !isObject( params ) || !hasOnly( params, [ "conflict", "choose", "item", "revision" ] ) || !isId( params.conflict ) || !isText( params.choose )
+        || !( ( params.item === null && params.revision === null ) || ( isRevision( params.item ) && isRevision( params.revision ) ) ) ) {
         throw refuse( "studio.refused.bad-conflict-body" );
     }
     if ( !CHOICES.includes( params.choose ) ) {
         throw refuse( "studio.refused.conflict-choice" );
     }
-    return { conflict: params.conflict, choose: params.choose, revision: params.revision };
+    return { conflict: params.conflict, choose: params.choose, item: params.item, revision: params.revision };
 };
 
 // The answer to a choice refused as stale: the conflict as it is now, with its item's data and revision now, so that the screen shows it in place
@@ -155,8 +157,8 @@ const staleRefusal = async ( db, found ) => {
  * @param {Object} db The portal's database.
  * @param {Object} store The portal's file store, where the blueprint catalogue an edit is checked against is.
  * @param {Object} session The requesting session.
- * @param {{conflict: string, choose: string, revision: (number|null)}} params The conflict's ID, the side kept, and the revision its item was
- *     shown with.
+ * @param {{conflict: string, choose: string, item: (number|null), revision: (number|null)}} params The conflict's ID, the side kept, and the
+ *     number and revision its item was shown with.
  * @returns {Promise<void>}
  * @throws {TiException} `E_SEC_UNAUTHORIZED_ACCESS` (403) unless the session edits the conflict's spec; 422 `studio.refused.bad-conflict-body`
  *     for a body of another shape, `studio.refused.conflict-choice` for a choice that is none, `studio.refused.conflict-combined` for
@@ -166,7 +168,7 @@ const staleRefusal = async ( db, found ) => {
  */
 module.exports.settleConflict = async ( db, store, session, params ) => {
     requireEditor( session );
-    const { conflict, choose, revision } = choiceBody( params );
+    const { conflict, choose, item, revision } = choiceBody( params );
     const found = await findConflict( db, conflict );
     if ( found === null ) {
         throw refuse( "studio.refused.conflict-settled" );
@@ -174,7 +176,7 @@ module.exports.settleConflict = async ( db, store, session, params ) => {
     // Before anything else is said of it: a conflict on another's spec is not this person's to settle, whatever the choice.
     requireSpecOf( session, found.spec );
     try {
-        await resolveConflict( db, store, conflict, { choose: choose, revision: revision, actor: actorOf( session ), now: new Date() } );
+        await resolveConflict( db, store, conflict, { choose: choose, item: item, revision: revision, actor: actorOf( session ), now: new Date() } );
     } catch ( error ) {
         throw error instanceof EditConflictError ? await staleRefusal( db, found ) : refusalOf( error );
     }

@@ -48,13 +48,13 @@ describe( "A conflict as the screen shows it", () => {
 
     it( "lists only the fields that differ, a string as itself and anything else as compact JSON, and none on a side that lacks it", () => {
         const { conflictOf } = require( "#studio/conflicts" );
-        const shown = conflictOf( { id: "c1", version: "v1", key: "entry:7#1", revision: 3,
+        const shown = conflictOf( { id: "c1", version: "v1", key: "entry:7#1", item: 9, revision: 3,
             base: { key: "7", since: "1.4.6", validUntil: null, description: { bg: "а", en: "a" }, values: [ "1", null ] },
             upstream: { key: "7", since: "1.4.6", validUntil: "1.5.34", description: { en: "a", bg: "а" }, values: [ "1", null ] },
             // Development's value when the change came, which an upload has since replaced: neither choice acts on it, so it is not shown.
             current: { key: "7", since: "1.4.6", validUntil: null, description: { bg: "в", en: "a" }, values: [ "1", null ] },
             now: { key: "7", since: "1.4.6", validUntil: null, description: { bg: "б", en: "a" }, values: [ "1", null ], display: "" } } );
-        assert.deepEqual( shown, { id: "c1", key: "entry:7#1", revision: 3, fields: [
+        assert.deepEqual( shown, { id: "c1", key: "entry:7#1", item: 9, revision: 3, fields: [
             { name: "validUntil", base: "null", upstream: "1.5.34", now: "null" },
             // The same fields in another order are the same value, and are written alike, so that they read alike.
             { name: "description", base: "{\"bg\":\"а\",\"en\":\"a\"}", upstream: "{\"bg\":\"а\",\"en\":\"a\"}", now: "{\"bg\":\"б\",\"en\":\"a\"}" },
@@ -160,8 +160,10 @@ describe( "Conflicts", { skip: !SEEDED && "build the seed first: npm run fixture
         const made = await data( ( db, store ) => conflicted( db, store, "CL030", { items: 2 } ) );
         const seen = await conflictsOf( made.version );
         assert.deepEqual( [ seen.version, seen.spec, seen.editable ], [ made.version, "CL030", true ] );
-        // One entry per item, with the revision a choice is made against.
-        assert.deepEqual( seen.conflicts.map( ( one ) => [ one.id, one.key, one.revision ] ), made.conflicts.map( ( one ) => [ one.id, one.key, one.revision ] ) );
+        // One entry per item, with the item and revision a choice is made against.
+        assert.deepEqual( seen.conflicts.map( ( one ) => [ one.id, one.key, one.item, one.revision ] ),
+            made.conflicts.map( ( one ) => [ one.id, one.key, one.item, one.revision ] ) );
+        assert.ok( seen.conflicts.every( ( one ) => Number.isInteger( one.item ) ), "each item named by its number" );
         for ( const [ index, one ] of seen.conflicts.entries() ) {
             const stored = made.conflicts[ index ];
             // Development changed the Bulgarian description and the approved change the English one: the description is the one field that
@@ -197,7 +199,7 @@ describe( "Conflicts", { skip: !SEEDED && "build the seed first: npm run fixture
         const made = await data( ( db, store ) => conflicted( db, store, "CL032" ) );
         const [ seen ] = ( await conflictsOf( made.version ) ).conflicts;
         const key = made.conflicts[ 0 ].upstream.key;
-        const choice = { conflict: seen.id, choose: "upstream", revision: seen.revision };
+        const choice = { conflict: seen.id, choose: "upstream", item: seen.item, revision: seen.revision };
         // Only an editor of the spec chooses, and a refusal writes nothing.
         const before = await snapshot( made.version );
         for ( const username of [ "editor-cl009", "reader", "approver", "admin", "nobody" ] ) {
@@ -223,7 +225,7 @@ describe( "Conflicts", { skip: !SEEDED && "build the seed first: npm run fixture
         const [ seen ] = ( await conflictsOf( made.version ) ).conflicts;
         const key = made.conflicts[ 0 ].current.key;
         const was = await entryOf( made.version, key );
-        await answerOf( await resolve( "editor", { conflict: seen.id, choose: "current", revision: seen.revision } ), "kept mine" );
+        await answerOf( await resolve( "editor", { conflict: seen.id, choose: "current", item: seen.item, revision: seen.revision } ), "kept mine" );
         assert.deepEqual( await entryOf( made.version, key ), was, "the development version's entry is as it was" );
         assert.deepEqual( ( await conflictsOf( made.version ) ).conflicts, [] );
         const log = await logOf( made.version );
@@ -238,14 +240,14 @@ describe( "Conflicts", { skip: !SEEDED && "build the seed first: npm run fixture
         // An upload lands after the screen read the conflict: the entry the choice is made on has changed since.
         await uploadedOver( "CL034" );
         const before = await snapshot( made.version );
-        const refused = await refusalOf( await resolve( "editor", { conflict: seen.id, choose: "upstream", revision: seen.revision } ), 409, "studio.refused.stale", "stale" );
+        const refused = await refusalOf( await resolve( "editor", { conflict: seen.id, choose: "upstream", item: seen.item, revision: seen.revision } ), 409, "studio.refused.stale", "stale" );
         // The conflict as it is now, for the screen to show in place of the one the choice was made on: the person's value is the upload's.
         assert.deepEqual( [ refused.conflict.id, refused.conflict.revision ], [ seen.id, seen.revision + 1 ] );
         assert.match( JSON.parse( refused.conflict.fields.find( ( field ) => field.name === "description" ).now ).bg, /по-късно качване/, "the newer value is shown" );
         assert.deepEqual( asIs( refused.conflict ), ( await conflictsOf( made.version ) ).conflicts[ 0 ] );
         assert.equal( await snapshot( made.version ), before, "nothing written" );
         // Chosen again, now that the uploaded value is shown, it is settled.
-        await answerOf( await resolve( "editor", { conflict: seen.id, choose: "upstream", revision: refused.conflict.revision } ), "chosen again" );
+        await answerOf( await resolve( "editor", { conflict: seen.id, choose: "upstream", item: refused.conflict.item, revision: refused.conflict.revision } ), "chosen again" );
         assert.deepEqual( ( await conflictsOf( made.version ) ).conflicts, [] );
     } );
 
@@ -257,7 +259,7 @@ describe( "Conflicts", { skip: !SEEDED && "build the seed first: npm run fixture
         assert.equal( seen.revision, before.revision + 1 );
         const description = seen.fields.find( ( field ) => field.name === "description" );
         assert.match( JSON.parse( description.now ).bg, /по-късно качване/, "the person's value is the one the upload left" );
-        await answerOf( await resolve( "editor", { conflict: seen.id, choose: "current", revision: seen.revision } ), "kept mine" );
+        await answerOf( await resolve( "editor", { conflict: seen.id, choose: "current", item: seen.item, revision: seen.revision } ), "kept mine" );
         assert.deepEqual( ( await entryOf( made.version, made.conflicts[ 0 ].current.key ) ).description, JSON.parse( description.now ), "what was shown is what was kept" );
     } );
 
@@ -281,8 +283,8 @@ describe( "Conflicts", { skip: !SEEDED && "build the seed first: npm run fixture
         const made = await data( ( db, store ) => conflicted( db, store, "CL035" ) );
         const [ seen ] = ( await conflictsOf( made.version ) ).conflicts;
         const before = await snapshot( made.version );
-        await refusalOf( await resolve( "editor", { conflict: seen.id, choose: "combined", revision: seen.revision } ), 422, "studio.refused.conflict-combined", "combined" );
-        await refusalOf( await resolve( "editor", { conflict: seen.id, choose: "both", revision: seen.revision } ), 422, "studio.refused.conflict-choice", "no such choice" );
+        await refusalOf( await resolve( "editor", { conflict: seen.id, choose: "combined", item: seen.item, revision: seen.revision } ), 422, "studio.refused.conflict-combined", "combined" );
+        await refusalOf( await resolve( "editor", { conflict: seen.id, choose: "both", item: seen.item, revision: seen.revision } ), 422, "studio.refused.conflict-choice", "no such choice" );
         assert.equal( await snapshot( made.version ), before, "nothing written" );
         assert.equal( ( await conflictsOf( made.version ) ).conflicts.length, 1, "the conflict stays open" );
     } );
@@ -293,25 +295,33 @@ describe( "Conflicts", { skip: !SEEDED && "build the seed first: npm run fixture
         const before = await snapshot( made.version );
         const malformed = [
             [ "an empty body", {} ],
-            [ "no conflict", { choose: "current", revision: seen.revision } ],
-            [ "a conflict that is a number", { conflict: 7, choose: "current", revision: seen.revision } ],
-            [ "an empty conflict", { conflict: "", choose: "current", revision: seen.revision } ],
+            [ "no conflict", { choose: "current", item: seen.item, revision: seen.revision } ],
+            [ "a conflict that is a number", { conflict: 7, choose: "current", item: seen.item, revision: seen.revision } ],
+            [ "an empty conflict", { conflict: "", choose: "current", item: seen.item, revision: seen.revision } ],
             // PostgreSQL's text cannot hold U+0000 (SQLSTATE 22021): refused here, never met there as a 500.
-            [ "a NUL in the conflict", { conflict: `${ seen.id }\u0000`, choose: "current", revision: seen.revision } ],
-            [ "no choice", { conflict: seen.id, revision: seen.revision } ],
-            [ "a choice that is a number", { conflict: seen.id, choose: 1, revision: seen.revision } ],
-            [ "a NUL in the choice", { conflict: seen.id, choose: "current\u0000", revision: seen.revision } ],
+            [ "a NUL in the conflict", { conflict: `${ seen.id }\u0000`, choose: "current", item: seen.item, revision: seen.revision } ],
+            [ "no choice", { conflict: seen.id, item: seen.item, revision: seen.revision } ],
+            [ "a choice that is a number", { conflict: seen.id, choose: 1, item: seen.item, revision: seen.revision } ],
+            [ "a NUL in the choice", { conflict: seen.id, choose: "current\u0000", item: seen.item, revision: seen.revision } ],
             // The data layer names the choice in its sentence; a quote in it would make a sentence the studio does not know, and a 500.
-            [ "a choice with a quote in it", { conflict: seen.id, choose: "a\"b", revision: seen.revision } ],
+            [ "a choice with a quote in it", { conflict: seen.id, choose: "a\"b", item: seen.item, revision: seen.revision } ],
             [ "no revision", { conflict: seen.id, choose: "upstream" } ],
-            [ "a revision that is text", { conflict: seen.id, choose: "upstream", revision: String( seen.revision ) } ],
-            [ "a revision of zero", { conflict: seen.id, choose: "upstream", revision: 0 } ],
-            [ "a negative revision", { conflict: seen.id, choose: "upstream", revision: -1 } ],
-            [ "a fractional revision", { conflict: seen.id, choose: "upstream", revision: 1.5 } ],
+            [ "a revision that is text", { conflict: seen.id, choose: "upstream", item: seen.item, revision: String( seen.revision ) } ],
+            [ "a revision of zero", { conflict: seen.id, choose: "upstream", item: seen.item, revision: 0 } ],
+            [ "a negative revision", { conflict: seen.id, choose: "upstream", item: seen.item, revision: -1 } ],
+            [ "a fractional revision", { conflict: seen.id, choose: "upstream", item: seen.item, revision: 1.5 } ],
             // Past PostgreSQL's int4, the revision column's type.
-            [ "a revision out of range", { conflict: seen.id, choose: "upstream", revision: 3000000000 } ],
-            [ "a revision far out of range", { conflict: seen.id, choose: "upstream", revision: 1e300 } ],
-            [ "a field it does not know", { conflict: seen.id, choose: "current", revision: seen.revision, data: {} } ]
+            [ "a revision out of range", { conflict: seen.id, choose: "upstream", item: seen.item, revision: 3000000000 } ],
+            [ "a revision far out of range", { conflict: seen.id, choose: "upstream", item: seen.item, revision: 1e300 } ],
+            // The item a choice was made on is named by its number as well as its revision: another item put under the same key can reach the
+            // same revision (CodeRabbit on PR 11). Both are numbers, or both `null` for an item development lacks.
+            [ "no item", { conflict: seen.id, choose: "upstream", revision: seen.revision } ],
+            [ "an item that is text", { conflict: seen.id, choose: "upstream", item: String( seen.item ), revision: seen.revision } ],
+            [ "an item of zero", { conflict: seen.id, choose: "upstream", item: 0, revision: seen.revision } ],
+            [ "an item out of range", { conflict: seen.id, choose: "upstream", item: 3000000000, revision: seen.revision } ],
+            [ "no item, with a revision", { conflict: seen.id, choose: "upstream", item: null, revision: seen.revision } ],
+            [ "an item, with no revision", { conflict: seen.id, choose: "upstream", item: seen.item, revision: null } ],
+            [ "a field it does not know", { conflict: seen.id, choose: "current", item: seen.item, revision: seen.revision, data: {} } ]
         ];
         for ( const [ name, body ] of malformed ) {
             const refused = await refusalOf( await resolve( "editor", body ), 422, undefined, name );
@@ -319,11 +329,11 @@ describe( "Conflicts", { skip: !SEEDED && "build the seed first: npm run fixture
             assert.ok( labelOf( refused.details ), `${ name }: ${ refused.details } is a label` );
         }
         // A conflict that is none is told so by name.
-        await refusalOf( await resolve( "editor", { conflict: "no-such-conflict", choose: "current", revision: 1 } ), 422, "studio.refused.conflict-settled", "no such conflict" );
+        await refusalOf( await resolve( "editor", { conflict: "no-such-conflict", choose: "current", item: 1, revision: 1 } ), 422, "studio.refused.conflict-settled", "no such conflict" );
         assert.equal( await snapshot( made.version ), before, "nothing written" );
         // And so is one settled already.
-        await answerOf( await resolve( "editor", { conflict: seen.id, choose: "current", revision: seen.revision } ), "settled" );
-        await refusalOf( await resolve( "editor", { conflict: seen.id, choose: "current", revision: seen.revision } ), 422, "studio.refused.conflict-settled", "settled already" );
+        await answerOf( await resolve( "editor", { conflict: seen.id, choose: "current", item: seen.item, revision: seen.revision } ), "settled" );
+        await refusalOf( await resolve( "editor", { conflict: seen.id, choose: "current", item: seen.item, revision: seen.revision } ), 422, "studio.refused.conflict-settled", "settled already" );
     } );
 
     it( "a conflict on another's spec is refused", async () => {
@@ -334,19 +344,19 @@ describe( "Conflicts", { skip: !SEEDED && "build the seed first: npm run fixture
         // A limited editor neither reads nor settles another's spec's conflict, whatever the choice says.
         await refusalOf( await view( `conflicts?version=${ other.version }`, "editor-cl009" ), 403, undefined, "not theirs to read" );
         for ( const choose of [ "upstream", "current", "combined" ] ) {
-            await refusalOf( await resolve( "editor-cl009", { conflict: seen.id, choose: choose, revision: seen.revision } ), 403, undefined, `not theirs to settle: ${ choose }` );
+            await refusalOf( await resolve( "editor-cl009", { conflict: seen.id, choose: choose, item: seen.item, revision: seen.revision } ), 403, undefined, `not theirs to settle: ${ choose }` );
         }
         // A reader and an approver read it, and settle nothing.
         for ( const username of [ "reader", "approver" ] ) {
             assert.equal( ( await conflictsOf( other.version, username ) ).editable, false, username );
-            await refusalOf( await resolve( username, { conflict: seen.id, choose: "current", revision: seen.revision } ), 403, undefined, username );
+            await refusalOf( await resolve( username, { conflict: seen.id, choose: "current", item: seen.item, revision: seen.revision } ), 403, undefined, username );
         }
         assert.equal( await snapshot( other.version ), before, "nothing written" );
         // Their own spec's they read and settle, as themselves.
         const theirs = await conflictsOf( own.version, "editor-cl009" );
         assert.equal( theirs.editable, true );
         const [ mine ] = theirs.conflicts;
-        await answerOf( await resolve( "editor-cl009", { conflict: mine.id, choose: "current", revision: mine.revision } ), "their own" );
+        await answerOf( await resolve( "editor-cl009", { conflict: mine.id, choose: "current", item: mine.item, revision: mine.revision } ), "their own" );
         const log = await logOf( own.version );
         assert.equal( log[ log.length - 1 ].actor, "local:editor-cl009" );
     } );
@@ -359,10 +369,10 @@ describe( "Conflicts", { skip: !SEEDED && "build the seed first: npm run fixture
         assert.equal( await offered(), false );
         await refusalOf( await post( "release-submit", "editor", { versions: [ made.version ], summary: SUMMARY } ), 422, "studio.refused.submit.conflict", "refused while open" );
         const [ first, second ] = ( await conflictsOf( made.version ) ).conflicts;
-        await answerOf( await resolve( "editor", { conflict: first.id, choose: "upstream", revision: first.revision } ), "the first" );
+        await answerOf( await resolve( "editor", { conflict: first.id, choose: "upstream", item: first.item, revision: first.revision } ), "the first" );
         version = await versionOf( "CL041" );
         assert.deepEqual( [ version.conflicts, version.canSubmit, version.blockers ], [ 1, false, [ "conflict" ] ], "one left" );
-        await answerOf( await resolve( "editor", { conflict: second.id, choose: "current", revision: second.revision } ), "the second" );
+        await answerOf( await resolve( "editor", { conflict: second.id, choose: "current", item: second.item, revision: second.revision } ), "the second" );
         version = await versionOf( "CL041" );
         assert.deepEqual( [ version.conflicts, version.canSubmit, version.blockers ], [ 0, true, [] ], "none left" );
         assert.equal( await offered(), true );

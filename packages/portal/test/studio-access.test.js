@@ -521,7 +521,7 @@ describe( "The studio's access", { skip: !SEEDED && "build the seed first: npm r
                 const choice = async ( version ) => {
                     const [ one ] = await data( ( db ) => listConflicts( db, version ) );
                     assert.ok( one, `${ version } has a conflict left to settle` );
-                    return { conflict: one.id, choose: "current", revision: one.revision };
+                    return { conflict: one.id, choose: "current", item: one.item, revision: one.revision };
                 };
                 for ( const username of [ ...NOT_EDITORS, "editor-cl009" ] ) {
                     const body = await choice( fixtures.other.version );

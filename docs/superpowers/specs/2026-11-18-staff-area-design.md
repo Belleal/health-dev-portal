@@ -480,8 +480,10 @@ As built *(plan 9b)*:
   the editor's value as it is now. After an upload that is the uploaded value, which is what both choices act on, not
   the value development held when the change came.
 - **Written whole.** Keeping the approved side writes the edit, checks that the conflict is still open, and deletes it,
-  in one batch: a conflict another editor settled meanwhile leaves nothing written. Either choice is recorded with its
-  actor.
+  in one batch: a conflict another editor settled meanwhile leaves nothing written. The choice names the item it was
+  made on by its number and its revision, or neither where development lacked it, and is refused as stale once the item
+  under the conflict's key is another: one put under the same key since, even at the same revision, or one put back
+  where there was none. Either choice is recorded with its actor.
 
 ### 6.6 People (admin)
 

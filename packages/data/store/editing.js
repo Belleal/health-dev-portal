@@ -250,6 +250,10 @@ const edit = async ( db, store, versionId, edits, author, along = null, review =
             throw new TypeError( `Version ${ versionId } has no content to edit.` );
         }
         const stored = await loadItems( db, versionId );
+        // What `along` made the edits on, checked on the very rows they are applied to, which the stale guard below holds to the batch.
+        if ( along !== null && along.verify ) {
+            along.verify( stored );
+        }
         const working = edited( versionId, version.kind, stored, edits, version.next_item_no );
         // Checked as it now stands, and its derived parts — conditions, bindings, a list's key type — folded back by key, so
         // an unchanged one keeps its number and revision. One decoding serves the check, the keys and the hash, each taken
@@ -352,8 +356,10 @@ module.exports.applyEdits = async ( db, store, versionId, edits, options ) => ed
  * `applyEdits`, with another write the data layer makes that must commit or fail with the edit, in its one batch. `guards`
  * go behind the edit's own guards, before anything is written, and `statements` after the edit's writes and its log row. A
  * guard of `along` refuses with the `stale_guard` check, as the edit's stale guard does: the batch is then tried again, and
- * `check`, which runs before every attempt, throws the error that names why it may not go ahead. For the data layer's own
- * callers: resolving a conflict to the approved side writes the edit and the conflict's delete together (`resolveConflict`).
+ * `check`, which runs before every attempt, throws the error that names why it may not go ahead. `verify`, when given, is
+ * handed the rows each attempt reads, before the edits are applied to them, and throws when they are no longer what the
+ * edits were made on; the edit's stale guard holds those rows to the batch. For the data layer's own callers: resolving a
+ * conflict to the approved side writes the edit and the conflict's delete together (`resolveConflict`).
  *
  * @method
  * @param {import( "#definitions" ).Database} db
@@ -361,13 +367,14 @@ module.exports.applyEdits = async ( db, store, versionId, edits, options ) => ed
  * @param {string} versionId
  * @param {import( "#definitions" ).Edit[]} edits
  * @param {{actor: string, now: Date}} options
- * @param {{check: function(): Promise<void>, guards: import( "#definitions" ).Statement[], statements: import( "#definitions" ).Statement[]}} along
+ * @param {{check: function(): Promise<void>, verify?: function( import( "#definitions" ).ItemRow[] ): void, guards: import( "#definitions" ).Statement[],
+ *     statements: import( "#definitions" ).Statement[]}} along
  * @returns {Promise<import( "#definitions" ).EditResult>}
- * @throws {Error} What `applyEdits` throws, and what `check` throws.
+ * @throws {Error} What `applyEdits` throws, and what `check` and `verify` throw.
  * @private
  */
 module.exports.applyEditsWith = async ( db, store, versionId, edits, options, along ) => edit( db, store, versionId, edits, module.exports.authorOf( options ),
-    { check: along.check, guards: along.guards, statements: along.statements } );
+    { check: along.check, verify: along.verify || null, guards: along.guards, statements: along.statements } );
 
 /**
  * Checks a development version as it stands and writes what the check gives: its derived parts and its anomalies. The

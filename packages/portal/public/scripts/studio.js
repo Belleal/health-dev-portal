@@ -980,7 +980,9 @@
             return {
                 id: id,
                 key: key,
-                // Sent back as it came: the data layer checks the approved side against it, `null` being an item development lacks.
+                // Both sent back as they came: the data layer checks the approved side against the item and its revision, `null` being an item
+                // development lacks. By the revision alone, another item put under the same key could match it.
+                item: ( conflict.item === null || conflict.item === undefined ) ? null : Number( conflict.item ),
                 revision: ( conflict.revision === null || conflict.revision === undefined ) ? null : Number( conflict.revision ),
                 heading: `${ label( "studio.development.conflict-item", "Item" ) }: ${ key }`,
                 headingId: `ti-development-conflict-${ id }`,
@@ -1455,7 +1457,7 @@
                 const one = this.conflicts[ at ];
                 this.saving = true;
                 this.statusText = label( "studio.development.resolving", "Settling…" );
-                Alpine.store( "tiApplication" ).sendRequest( "/app/conflict-resolve", "POST", { conflict: one.id, choose: choose, revision: one.revision } )
+                Alpine.store( "tiApplication" ).sendRequest( "/app/conflict-resolve", "POST", { conflict: one.id, choose: choose, item: one.item, revision: one.revision } )
                     .then( () => this.read( this.pages ).then( () => {
                         const kept = choose === "upstream" ? label( "studio.development.kept-approved", "Kept the approved for" ) : label( "studio.development.kept-mine", "Kept yours for" );
                         const left = this.conflicts.length === 0 ? ` ${ label( "studio.development.conflicts-none-left", "No conflicts are left." ) }` : "";
