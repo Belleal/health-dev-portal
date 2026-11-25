@@ -66,13 +66,18 @@ const DEFAULTS = Object.freeze( { ...DEFAULT_LIMITS, concurrent: 2 } );
  * @method
  * @param {Object} [configured] The service configuration's `upload`, if any.
  * @returns {Readonly<import( "@health-dev-portal/importer/upload" ).UploadLimits & {concurrent: number}>}
- * @throws {TypeError} For a name that is not a limit, which would otherwise leave the default in force unnoticed; for a
- *     value that is not a positive number, or for `concurrent` a positive whole number; or a time longer than setTimeout
- *     keeps.
+ * @throws {TypeError} For a configuration that is no object, or a name that is not a limit, either of which would otherwise leave the
+ *     defaults in force unnoticed; for a value that is not a positive number, or for `concurrent` a positive whole number; or a time
+ *     longer than setTimeout keeps.
  * @public
  */
 module.exports.uploadLimits = ( configured = {} ) => {
     const given = configured === null || configured === undefined ? {} : configured;
+    // A block that is no object names nothing: `false`, a number or a list passed the name check unread, and the defaults held while the
+    // operator believed their own in force (CodeRabbit on PR 11).
+    if ( typeof given !== "object" || Array.isArray( given ) ) {
+        throw new TypeError( `The upload configuration is an object of limits, not ${ JSON.stringify( given ) }.` );
+    }
     for ( const name of Object.keys( given ) ) {
         if ( !Object.hasOwn( DEFAULTS, name ) ) {
             throw new TypeError( `"${ name }" is not an upload limit: ${ Object.keys( DEFAULTS ).join( ", " ) } are.` );

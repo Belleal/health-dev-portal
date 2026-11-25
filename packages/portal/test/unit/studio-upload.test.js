@@ -43,6 +43,14 @@ describe( "The upload limits", () => {
         }
         assert.equal( uploadLimits( { timeoutMs: 2147483647 } ).timeoutMs, 2147483647 );
     } );
+
+    // A block that is no object has no names to check: `false`, a number or a list read as no limits named, and the start went on with the
+    // defaults while the operator believed theirs in force (CodeRabbit on PR 11).
+    it( "refuse a configuration that is no object of limits", () => {
+        for ( const configured of [ false, true, 0, 1024, "", [], [ 1024 ] ] ) {
+            assert.throws( () => uploadLimits( configured ), TypeError, JSON.stringify( configured ) );
+        }
+    } );
 } );
 
 // The request outlives the read: it lives through the check or the load, 10-17 s for CL011 on PostgreSQL. A listener left
