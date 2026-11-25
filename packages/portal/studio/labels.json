@@ -49,7 +49,8 @@
             },
             "bad-submit-body": { "bg": "Подаването не е във вида, който екранът праща: списък с версии в разработка и резюме на двата езика.", "en": "The submission is not in the form the screen sends: a list of development versions and a summary in both languages." },
             "bad-release-body": { "bg": "Заявката не е във вида, който екранът праща: идентификаторът на едно издание.", "en": "The request is not in the form the screen sends: one release's ID." },
-            "bad-withdraw-body": { "bg": "Заявката не е във вида, който екранът праща: идентификаторът на една версия.", "en": "The request is not in the form the screen sends: one version's ID." },
+            "bad-withdraw-body": { "bg": "Заявката не е във вида, който екранът праща: една версия, изданието ѝ и потвърденото последствие.", "en": "The request is not in the form the screen sends: one version, its release and the consequence confirmed." },
+            "withdraw-changed": { "bg": "Изданието се промени, след като потвърдихте: оттеглянето вече няма да направи това, което казваше въпросът. Нищо не е оттеглено; вижте изданието и решете отново.", "en": "The release changed after you confirmed: withdrawing would no longer do what the question said. Nothing was withdrawn; look at the release and decide again." },
             "upload": {
                 "size": { "bg": "Файлът е по-голям от позволеното.", "en": "The file is larger than allowed." },
                 "inflated": { "bg": "Архивът се разгъва над позволеното.", "en": "The archive inflates past the limit." },

@@ -595,12 +595,14 @@ describe( "The studio's access", { skip: !SEEDED && "build the seed first: npm r
             it( "version-withdraw is an editor's of every spec in the release: the editor of CL009 withdraws from a release of CL009 alone, and every other is refused", async () => {
                 assert.ok( fixtures.ownRelease, "the editor of CL009 submitted a release above" );
                 await data( ( db ) => returned( db, fixtures.ownRelease ) );
-                const { versions } = await data( ( db, store ) => returnedRelease( db, store, [ "CL014" ] ) );
+                const { release, versions } = await data( ( db, store ) => returnedRelease( db, store, [ "CL014" ] ) );
+                // As the screen sends it: the release asked about, and the consequence it stated, the last version abandoning its release.
+                const body = ( version, of ) => ( { version: version, release: of, abandons: true } );
                 for ( const username of [ ...NOT_EDITORS, "editor-cl009" ] ) {
-                    await refused( `${ username }: CL014's`, () => service( "version-withdraw", as( username ), { version: versions.CL014 } ) );
+                    await refused( `${ username }: CL014's`, () => service( "version-withdraw", as( username ), body( versions.CL014, release ) ) );
                 }
-                await allowed( "editor: CL014's", () => service( "version-withdraw", as( "editor" ), { version: versions.CL014 } ) );
-                await allowed( "editor-cl009: CL009's", () => service( "version-withdraw", as( "editor-cl009" ), { version: fixtures.own.version } ) );
+                await allowed( "editor: CL014's", () => service( "version-withdraw", as( "editor" ), body( versions.CL014, release ) ) );
+                await allowed( "editor-cl009: CL009's", () => service( "version-withdraw", as( "editor-cl009" ), body( fixtures.own.version, fixtures.ownRelease ) ) );
             } );
         } );
     } );

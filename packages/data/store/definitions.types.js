@@ -145,7 +145,8 @@
  *     base: string|null, anomalies: Object[], pending: Object[]|null}>} versions `pending` is the difference from a version
  *     in implementation's approved content to its current one, which a round there is reviewed by; `null` elsewhere.
  * @property {Round[]} rounds
- * @property {Array<{number: number, event: string, actor: string, at: string, version: string|null, details: Object}>} events
+ * @property {Array<{number: number, event: string, actor: string, at: string, version: string|null, spec: string|null, details: Object}>} events
+ *     `version` and its `spec` are `null` for an event on the release as a whole.
  */
 
 /**
@@ -160,7 +161,8 @@
  * @property {Array<{id: string, spec: string, kind: string, number: string|null, stage: string, anomalies: {blocking: number,
  *     warning: number}, conflicts: number}>} versions `anomalies` are counted by level; `conflicts` are the open ones.
  * @property {Round[]} rounds
- * @property {Array<{number: number, event: string, actor: string, at: string, version: string|null, details: Object}>} events
+ * @property {Array<{number: number, event: string, actor: string, at: string, version: string|null, spec: string|null, details: Object}>} events
+ *     `version` and its `spec` are `null` for an event on the release as a whole.
  */
 
 /**

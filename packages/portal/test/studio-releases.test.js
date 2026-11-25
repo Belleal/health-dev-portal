@@ -129,6 +129,9 @@ describe( "Submit, my releases, and the release screen's editor side", { skip: !
         await db.all( "SELECT event_no, event, actor FROM release_events ORDER BY event_no" )
     ] ) );
     const asIs = ( value ) => JSON.parse( JSON.stringify( value ) );
+    // A withdrawal as the screen sends it, from the release's view the person was asked on: the release, and the consequence the question
+    // stated for the version.
+    const withdrawal = ( seen, version ) => ( { version: version, release: seen.id, abandons: seen.versions.find( ( one ) => one.id === version ).abandons } );
 
     // CL008 and CL009 go into one release here, which the later tests return, resubmit and withdraw from.
     const shared = {};
@@ -314,20 +317,28 @@ describe( "Submit, my releases, and the release screen's editor side", { skip: !
 
     it( "an editor withdraws a version from a returned release, and a release left empty is abandoned", async () => {
         await data( ( db ) => returned( db, shared.release ) );
+        const seen = await releaseOf( shared.release );
+        assert.deepEqual( seen.versions.map( ( one ) => one.abandons ), [ false, false ], "with two versions in it, neither abandons the release" );
         const before = await snapshot();
         for ( const username of [ "editor-cl009", "reader", "approver", "admin", "nobody" ] ) {
-            assert.equal( ( await post( "version-withdraw", username, { version: shared.versions.CL009 } ) ).status, 403, username );
+            assert.equal( ( await post( "version-withdraw", username, withdrawal( seen, shared.versions.CL009 ) ) ).status, 403, username );
         }
         assert.equal( await snapshot(), before, "nothing written by a refusal" );
 
-        assert.deepEqual( await answerOf( await post( "version-withdraw", "editor", { version: shared.versions.CL008 } ), "CL008 withdrawn" ), { release: shared.release, abandoned: false } );
+        assert.deepEqual( await answerOf( await post( "version-withdraw", "editor", withdrawal( seen, shared.versions.CL008 ) ), "CL008 withdrawn" ),
+            { release: shared.release, abandoned: false } );
+        // CL009 was asked about beside CL008, as leaving the release with it: withdrawn now it would abandon the release, which the person was
+        // never asked. Refused, nothing written (CodeRabbit on PR 11).
+        const asked = await snapshot();
+        await refusalOf( await post( "version-withdraw", "editor", withdrawal( seen, shared.versions.CL009 ) ), 409, "studio.refused.withdraw-changed", "asked before CL008 left" );
+        assert.equal( await snapshot(), asked, "nothing written by the refusal" );
         const left = await releaseOf( shared.release );
         assert.deepEqual( [ left.status, left.versions.map( ( one ) => [ one.spec, one.canWithdraw, one.abandons ] ) ], [ "returned", [ [ "CL009", true, true ] ] ],
             "the last version left says that withdrawing it abandons the release" );
         const free = ( await developmentOf( "editor" ) ).versions.find( ( one ) => one.spec === "CL008" );
         assert.deepEqual( [ free.release, free.submittable ], [ null, true ], "free to be submitted again" );
 
-        assert.deepEqual( await answerOf( await post( "version-withdraw", "editor", { version: shared.versions.CL009 } ), "CL009 withdrawn" ), { release: shared.release, abandoned: true } );
+        assert.deepEqual( await answerOf( await post( "version-withdraw", "editor", withdrawal( left, shared.versions.CL009 ) ), "CL009 withdrawn" ), { release: shared.release, abandoned: true } );
         const empty = await releaseOf( shared.release );
         assert.deepEqual( [ empty.status, empty.versions, empty.canResubmit, empty.editable ], [ "abandoned", [], false, false ] );
         assert.deepEqual( empty.events.filter( ( one ) => one.event === "withdrawn" ).map( ( one ) => one.actor ), [ "Test Editor", "Test Editor" ] );
@@ -338,9 +349,12 @@ describe( "Submit, my releases, and the release screen's editor side", { skip: !
             "each round still names the versions it held, though they have left" );
         // Withdrawn already: refused, by name.
         const after = await snapshot();
-        await refusalOf( await post( "version-withdraw", "editor", { version: shared.versions.CL009 } ), 422, "studio.refused.version-not-in-release", "withdrawn already" );
-        for ( const [ name, body ] of [ [ "an empty body", {} ], [ "a version that is a number", { version: 7 } ], [ "a NUL in the version", { version: `${ shared.versions.CL009 }\u0000` } ],
-            [ "a field it does not know", { version: shared.versions.CL009, release: shared.release } ] ] ) {
+        await refusalOf( await post( "version-withdraw", "editor", withdrawal( left, shared.versions.CL009 ) ), 422, "studio.refused.version-not-in-release", "withdrawn already" );
+        const sent = withdrawal( left, shared.versions.CL009 );
+        for ( const [ name, body ] of [ [ "an empty body", {} ], [ "a version that is a number", { ...sent, version: 7 } ], [ "a NUL in the version", { ...sent, version: `${ sent.version }\u0000` } ],
+            [ "no release", { version: sent.version, abandons: true } ], [ "a NUL in the release", { ...sent, release: `${ sent.release }\u0000` } ],
+            [ "no consequence", { version: sent.version, release: sent.release } ], [ "a consequence that is text", { ...sent, abandons: "true" } ],
+            [ "a field it does not know", { ...sent, add: [] } ] ] ) {
             const refused = await refusalOf( await post( "version-withdraw", "editor", body ), 422, undefined, name );
             assert.match( refused.details, /^studio\.refused\./, name );
         }
@@ -354,7 +368,7 @@ describe( "Submit, my releases, and the release screen's editor side", { skip: !
         assert.equal( ( await releasesOf( "editor-cl009" ) ).some( ( one ) => one.id === release ), false, "not on their list" );
         await refusalOf( await view( `release?id=${ release }`, "editor-cl009" ), 403, undefined, "not theirs to read" );
         await refusalOf( await post( "release-resubmit", "editor-cl009", { release: release } ), 403, undefined, "not theirs to resubmit" );
-        await refusalOf( await post( "version-withdraw", "editor-cl009", { version: versions.CL009 } ), 403, undefined, "not theirs to withdraw from, though CL009 is theirs" );
+        await refusalOf( await post( "version-withdraw", "editor-cl009", withdrawal( await releaseOf( release ), versions.CL009 ) ), 403, undefined, "not theirs to withdraw from, though CL009 is theirs" );
         assert.equal( await snapshot(), before, "nothing written" );
         // Nothing on their list holds a spec that is not theirs: the seed's releases of other specs are not there either.
         for ( const one of await releasesOf( "editor-cl009" ) ) {
@@ -369,7 +383,8 @@ describe( "Submit, my releases, and the release screen's editor side", { skip: !
     // sight of what they submitted, since no spec in it shows it to be theirs (Task 5's carry).
     it( "a limited editor sees a release they submitted even once a withdrawal has emptied it, and never one that holds another's spec", async () => {
         // CL009 out of the two-spec release, so that the limited editor may submit it alone.
-        await answerOf( await post( "version-withdraw", "editor", { version: ( await releaseOf( shared.twoSpecs ) ).versions.find( ( one ) => one.spec === "CL009" ).id } ), "freed" );
+        const two = await releaseOf( shared.twoSpecs );
+        await answerOf( await post( "version-withdraw", "editor", withdrawal( two, two.versions.find( ( one ) => one.spec === "CL009" ).id ) ), "freed" );
         const cl009 = ( await developmentOf( "editor-cl009" ) ).versions.find( ( one ) => one.spec === "CL009" );
         assert.equal( cl009.submittable, true );
         const { release } = await answerOf( await post( "release-submit", "editor-cl009", { versions: [ cl009.version ], summary: SUMMARY } ), "their own" );
@@ -378,7 +393,7 @@ describe( "Submit, my releases, and the release screen's editor side", { skip: !
         const theirs = await releaseOf( release, "editor-cl009" );
         assert.deepEqual( [ theirs.editable, theirs.canResubmit, theirs.versions.map( ( one ) => [ one.canWithdraw, one.abandons ] ) ], [ true, true, [ [ true, true ] ] ] );
         assert.equal( ( await releasesOf( "editor-cl009" ) )[ 0 ].id, release, "returned to them, first on their list" );
-        assert.deepEqual( await answerOf( await post( "version-withdraw", "editor-cl009", { version: cl009.version } ), "withdrawn" ), { release: release, abandoned: true } );
+        assert.deepEqual( await answerOf( await post( "version-withdraw", "editor-cl009", withdrawal( theirs, cl009.version ) ), "withdrawn" ), { release: release, abandoned: true } );
         const listed = ( await releasesOf( "editor-cl009" ) ).find( ( one ) => one.id === release );
         assert.ok( listed, "still on their list, empty" );
         assert.deepEqual( [ listed.status, listed.versions ], [ "abandoned", [] ] );
@@ -407,7 +422,7 @@ describe( "Submit, my releases, and the release screen's editor side", { skip: !
         for ( const username of [ "reader", "approver" ] ) {
             await refusalOf( await post( "release-submit", username, { versions: [ free ], summary: SUMMARY } ), 403, undefined, `${ username } submits` );
             await refusalOf( await post( "release-resubmit", username, { release: shared.twoSpecs } ), 403, undefined, `${ username } resubmits` );
-            await refusalOf( await post( "version-withdraw", username, { version: two.versions[ 0 ].id } ), 403, undefined, `${ username } withdraws` );
+            await refusalOf( await post( "version-withdraw", username, withdrawal( two, two.versions[ 0 ].id ) ), 403, undefined, `${ username } withdraws` );
         }
         assert.equal( await snapshot(), before, "nothing written" );
         // A studio admin with no other role, and a person with none, read no release at all.
@@ -428,6 +443,23 @@ describe( "Submit, my releases, and the release screen's editor side", { skip: !
 
     // A release from before the summary was required in both languages shows the one it has, marked as that language, so that a screen
     // reader reads it in its own (WCAG 3.1.2).
+    // A withdrawal is an event on the version withdrawn. A release left holding only a limited editor's spec is theirs to see, and its events
+    // gave them the other spec's withdrawn version, who withdrew it and when, which the rounds leave out (CodeRabbit on PR 11, releases.js:236).
+    it( "a limited editor sees no event on a version of another's spec", async () => {
+        const { release, versions } = await data( ( db, store ) => returnedRelease( db, store, [ "CL022", "CL009" ] ) );
+        await answerOf( await post( "version-withdraw", "editor", withdrawal( await releaseOf( release ), versions.CL022 ) ), "CL022 out" );
+        const theirs = await releaseOf( release, "editor-cl009" );
+        assert.deepEqual( theirs.versions.map( ( one ) => one.spec ), [ "CL009" ], "the release is theirs to see now" );
+        assert.equal( JSON.stringify( theirs ).includes( versions.CL022 ), false, "the other spec's version is named nowhere" );
+        assert.equal( theirs.events.some( ( one ) => one.event === "withdrawn" ), false, "nor its withdrawal" );
+        // An editor of every spec, and a reader, see it.
+        for ( const username of [ "editor", "reader" ] ) {
+            assert.deepEqual( ( await releaseOf( release, username ) ).events.filter( ( one ) => one.event === "withdrawn" ).map( ( one ) => one.version ), [ versions.CL022 ], username );
+        }
+        // CL009 free again, for the tests after.
+        await answerOf( await post( "version-withdraw", "editor", withdrawal( await releaseOf( release ), versions.CL009 ) ), "CL009 out" );
+    } );
+
     it( "shows a summary written in one language only in that language, and says which", async () => {
         const release = await data( async ( db, store ) => submitRelease( db, { versions: [ await developing( db, store, "CL013" ) ], summary: { bg: null, en: "Only in English" },
             actor: ACTORS.editor, now: new Date() } ) );
@@ -595,7 +627,7 @@ describe( "Submit, my releases, and the release screen's editor side", { skip: !
                 context.skip( skip );
                 return;
             }
-            const { release } = await data( ( db, store ) => returnedRelease( db, store, [ "CL021" ] ) );
+            const { release, versions } = await data( ( db, store ) => returnedRelease( db, store, [ "CL021" ] ) );
             const { context: browserContext, page, dialogs } = await open( "editor", `/app/release?id=${ release }`, "#ti-release-versions" );
             try {
                 const sent = posts( page, "version-withdraw" );
@@ -627,8 +659,40 @@ describe( "Submit, my releases, and the release screen's editor side", { skip: !
                 await page.waitForFunction( () => document.querySelector( "#ti-release-status" ).textContent.includes( "abandoned" ) );
                 await focused( page, "ti-release-title", "on the release's title" );
                 assert.equal( sent.length, 1, "one request" );
+                assert.deepEqual( JSON.parse( sent[ 0 ] ), { version: versions.CL021, release: release, abandons: true }, "the release asked about, and the consequence stated" );
                 assert.deepEqual( dialogs, [], "no dialog of the browser's own" );
                 assert.equal( ( await releaseOf( release ) ).status, "abandoned" );
+            } finally {
+                await browserContext.close();
+            }
+        } );
+
+        // The question said the release stays; another editor's withdrawal in between would make this one abandon it. The write refuses what
+        // the person did not confirm, and the question asked again says what withdrawing does now (CodeRabbit on PR 11, studio.js:1966).
+        it( "never withdraws on a question that no longer holds, and asks again with the release as it is", { timeout: 90000 }, async ( context ) => {
+            if ( skip !== null ) {
+                context.skip( skip );
+                return;
+            }
+            const { release, versions } = await data( ( db, store ) => returnedRelease( db, store, [ "CL023", "CL024" ] ) );
+            const { context: browserContext, page } = await open( "editor", `/app/release?id=${ release }`, "#ti-release-versions" );
+            try {
+                const row = async ( spec ) => page.$$eval( "#ti-release-versions button", ( buttons, name ) => buttons.find( ( button ) => button.getAttribute( "aria-label" ).includes( name ) ).id, spec );
+                await page.click( `#${ await row( "CL023" ) }` );
+                await page.waitForSelector( "#ti-release-confirm" );
+                assert.doesNotMatch( await page.$eval( "#ti-release-confirm", ( element ) => element.textContent ), /abandoned|изоставено/, "asked as leaving the release" );
+                // Meanwhile another editor takes CL024 out.
+                const seen = await releaseOf( release );
+                await answerOf( await post( "version-withdraw", "editor", withdrawal( seen, versions.CL024 ) ), "CL024 out meanwhile" );
+                await page.click( "#ti-release-confirm-yes" );
+                await page.waitForSelector( "#ti-release-refused" );
+                assert.match( await page.$eval( "#ti-release-refused", ( element ) => element.textContent ), /changed after you confirmed|промени, след като потвърдихте/ );
+                assert.deepEqual( [ ( await releaseOf( release ) ).status, ( await releaseOf( release ) ).versions.map( ( one ) => one.spec ) ], [ "returned", [ "CL023" ] ], "nothing withdrawn" );
+                // Read again, the question asked now says the release ends with it.
+                await page.waitForFunction( () => document.querySelectorAll( "#ti-release-versions button" ).length === 1 );
+                await page.click( `#${ await row( "CL023" ) }` );
+                await page.waitForSelector( "#ti-release-confirm" );
+                assert.match( await page.$eval( "#ti-release-confirm", ( element ) => element.textContent ), /abandoned|изоставено/, "asked again, as abandoning it" );
             } finally {
                 await browserContext.close();
             }

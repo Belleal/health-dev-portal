@@ -48,6 +48,29 @@ class SubmissionRefusedError extends Error {
 module.exports.SubmissionRefusedError = SubmissionRefusedError;
 
 /**
+ * A withdrawal refused because what it was confirmed on no longer holds: the version is in another release than the one
+ * named, or taking it out would no longer have the consequence confirmed, leaving the release or abandoning it. Nothing
+ * is written.
+ *
+ * @public
+ */
+class WithdrawalChangedError extends Error {
+
+    /**
+     * @param {string} version The version's ID.
+     * @param {string} reason `release` when it is in another release now, `abandons` when the consequence has changed.
+     */
+    constructor( version, reason ) {
+        super( reason === "release" ? `Version ${ version } is in another release now than the one it was to be withdrawn from.`
+            : `Withdrawing version ${ version } would no longer do what was confirmed: the release has changed since.` );
+        this.name = "WithdrawalChangedError";
+        this.version = version;
+        this.reason = reason;
+    }
+}
+module.exports.WithdrawalChangedError = WithdrawalChangedError;
+
+/**
  * The statement that records what happened to a release, or to a version outside one, with who and when (design record
  * §7.3, §10.1), numbered after every event before it.
  *
@@ -400,8 +423,12 @@ const roundsOf = async ( db, releaseId ) => {
             spec: comment.version_id === null ? null : comment.spec_id, target: comment.target, text: comment.text, author: comment.author, at: comment.created_at } ) ) } ) );
 };
 
-const eventsOf = async ( db, releaseId ) => ( await db.all( "SELECT event_no, event, actor, at, version_id, details FROM release_events WHERE release_id = ? ORDER BY event_no", [ releaseId ] ) )
-    .map( ( event ) => ( { number: event.event_no, event: event.event, actor: event.actor, at: event.at, version: event.version_id, details: JSON.parse( event.details ) } ) );
+// Each event on a version names its spec, read with it, as a round's snapshot does: a version withdrawn has left the release's versions, and a
+// screen that hides another's spec must know whose the event is (CodeRabbit on PR 11).
+const eventsOf = async ( db, releaseId ) => ( await db.all( `SELECT e.event_no, e.event, e.actor, e.at, e.version_id, v.spec_id, e.details FROM release_events e
+    LEFT JOIN versions v ON v.id = e.version_id WHERE e.release_id = ? ORDER BY e.event_no`, [ releaseId ] ) )
+    .map( ( event ) => ( { number: event.event_no, event: event.event, actor: event.actor, at: event.at, version: event.version_id,
+        spec: event.version_id === null ? null : event.spec_id, details: JSON.parse( event.details ) } ) );
 
 /**
  * A release as staff see it (design record §7.3–§7.4): its versions, each with its anomalies so the warnings reach the
@@ -535,17 +562,28 @@ module.exports.abandonRelease = async ( db, store, releaseId, input ) => {
     }
 };
 
+// The versions of a release other than one, in no retired stage: what keeps the release from being abandoned when that one leaves.
+const OTHERS_LEFT = "SELECT 1 FROM versions WHERE release_id = ? AND id <> ? AND stage <> ?";
+
 /**
  * Takes a development version out of its release (final review of plan 6b, I4): one added by a round the approver
  * returned, or one of a release returned before its first approval. Otherwise nothing took it out, and it held its
  * release short of testing for good. A release left with no version is abandoned. The version is free to be submitted
  * again, alone or in another release.
  *
+ * What a person confirmed is held to the write, under the release's lock: the release they were asked about (`release`),
+ * and whether taking the version out abandons it (`abandons`). Read before the batch only, a version that had moved to
+ * another release was withdrawn from that one, and another editor's withdrawal made one confirmed as leaving the release
+ * abandon it (CodeRabbit on PR 11).
+ *
  * @method
  * @param {import( "#definitions" ).Database} db
  * @param {string} versionId
- * @param {{actor: string, now: Date}} input
- * @returns {Promise<void>}
+ * @param {{release?: string, abandons?: boolean, actor: string, now: Date}} input `release` and `abandons`, when given, are what
+ *     the withdrawal was confirmed on.
+ * @returns {Promise<{abandoned: boolean}>} Whether the release, left with no version, was abandoned.
+ * @throws {WithdrawalChangedError} When the version is in another release than `release`, or the withdrawal would not now do
+ *     what `abandons` says; nothing is written.
  * @throws {import( "#versions" ).UnderReviewError} While its release is under review.
  * @throws {TypeError} For a version not in development or in no release, or no author.
  * @throws {RangeError} For a version that is none.
@@ -553,26 +591,36 @@ module.exports.abandonRelease = async ( db, store, releaseId, input ) => {
  */
 module.exports.withdrawVersion = async ( db, versionId, input ) => {
     const author = authorOf( input );
-    await retrying( db, async () => {
+    return retrying( db, async () => {
         const row = await rowOf( db, versionId );
         if ( row.stage !== STAGE.DEVELOPMENT || row.release_id === null ) {
             throw new TypeError( `Version ${ versionId } is not a development version in a release.` );
         }
+        if ( input.release !== undefined && row.release_id !== input.release ) {
+            throw new WithdrawalChangedError( versionId, "release" );
+        }
         const release = await db.get( "SELECT id, status FROM releases WHERE id = ?", [ row.release_id ] );
         if ( release.status === RELEASE_STATUS.REVIEW ) {
             throw new UnderReviewError( versionId );
+        }
+        const abandons = !await db.get( OTHERS_LEFT, [ release.id, versionId, STAGE.RETIRED ] );
+        if ( input.abandons !== undefined && input.abandons !== abandons ) {
+            throw new WithdrawalChangedError( versionId, "abandons" );
         }
         return { statements: [
             module.exports.lockRelease( release.id ),
             module.exports.releaseIs( release.id, release.status ),
             ...guardStatements( versionId ),
             { sql: "INSERT INTO write_guards ( reason ) SELECT 'stale' FROM versions WHERE id = ? AND ( release_id IS NULL OR release_id <> ? )", params: [ versionId, release.id ] },
+            // Whether anything is left is checked here, under the release's lock, as it was read: counted before the batch only, two
+            // withdrawals at once each saw the other's version, and the empty release was never abandoned (review of PR 18). Changed
+            // meanwhile, the withdrawal is read again, and refused then if it was confirmed otherwise.
+            { sql: `INSERT INTO write_guards ( reason ) SELECT 'stale' WHERE ${ abandons ? "" : "NOT " }EXISTS ( ${ OTHERS_LEFT } )`,
+                params: [ release.id, versionId, STAGE.RETIRED ] },
             { sql: "UPDATE versions SET release_id = NULL WHERE id = ?", params: [ versionId ] },
-            // Whether anything is left is decided here, under the release's lock: counted before the batch, two
-            // withdrawals at once each saw the other's version, and the empty release was never abandoned (review of PR 18).
             { sql: "UPDATE releases SET status = ? WHERE id = ? AND NOT EXISTS ( SELECT 1 FROM versions WHERE release_id = ? AND stage <> ? )",
                 params: [ RELEASE_STATUS.ABANDONED, release.id, release.id, STAGE.RETIRED ] },
             module.exports.eventStatement( { release: release.id, version: versionId, event: RELEASE_EVENT.WITHDRAWN, author: author } )
-        ], result: undefined };
+        ], result: { abandoned: abandons } };
     } );
 };

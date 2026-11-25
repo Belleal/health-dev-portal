@@ -232,8 +232,10 @@ module.exports.releaseView = async ( db, session, id, language = "bg" ) => {
         versions: overview.versions.map( ( one ) => ( { id: one.id, spec: one.spec, name: specName( one.spec, lang ), kind: one.kind, number: one.number, stage: one.stage,
             anomalies: one.anomalies, conflicts: one.conflicts, canWithdraw: asks && one.stage === STAGE.DEVELOPMENT, abandons: !othersLeft( one ) } ) ),
         rounds: overview.rounds.map( ( round ) => roundOf( session, round, names, lang ) ),
-        events: overview.events.map( ( event ) => ( { number: event.number, event: event.event, actor: nameOf( names, event.actor ), at: event.at,
-            atText: formatSofia( event.at, lang, { time: true } ), version: event.version } ) )
+        // An event on a version whose spec the person may not see is left out, as the rounds leave out its changelog and comments: shown, a
+        // withdrawal gave a limited editor another spec's version, who withdrew it and when (CodeRabbit on PR 11).
+        events: overview.events.filter( ( event ) => event.version === null || canSeeSpec( session, event.spec ) ).map( ( event ) => ( { number: event.number,
+            event: event.event, actor: nameOf( names, event.actor ), at: event.at, atText: formatSofia( event.at, lang, { time: true } ), version: event.version } ) )
     };
 };
 
@@ -323,37 +325,41 @@ module.exports.resubmitRelease = async ( db, session, params ) => {
 };
 
 /**
- * Takes a development version out of its release, as the person. A release left with no version is abandoned, which the answer says.
+ * Takes a development version out of a release, as the person: the release they were asked about, with the consequence they confirmed,
+ * whether it leaves the release with other versions or abandons it as its last. Both are held to the write under the release's lock, so
+ * that the release authorised is the one written, and a question answered is the one that holds: found again by the version alone, a
+ * version moved to another release since was withdrawn from that one, and another editor's withdrawal in between made one confirmed as
+ * leaving the release abandon it (CodeRabbit on PR 11).
  *
  * @method
  * @param {Object} db The portal's database.
  * @param {Object} session The requesting session.
- * @param {{version: string}} params The development version's ID.
+ * @param {{version: string, release: string, abandons: boolean}} params The development version's ID, its release's, and whether the person
+ *     was told that withdrawing it abandons the release, as the release's view said (`abandons`).
  * @returns {Promise<{release: string, abandoned: boolean}>} The release it left, and whether that release is abandoned now.
- * @throws {TiException} `E_SEC_UNAUTHORIZED_ACCESS` (403) unless the session acts on the version's release as its editor; 422
- *     `studio.refused.bad-withdraw-body` for a body of another shape, `studio.refused.version-not-in-release` for a version that is no
- *     development version in a release, and `studio.refused.under-review` while the release is with the approver.
+ * @throws {TiException} `E_SEC_UNAUTHORIZED_ACCESS` (403) unless the session acts on the release as its editor; 422
+ *     `studio.refused.bad-withdraw-body` for a body of another shape, 404 `studio.refused.no-release` for a release that is none, 422
+ *     `studio.refused.version-not-in-release` for a version that is no development version in a release, `studio.refused.under-review`
+ *     while the release is with the approver, and 409 `studio.refused.withdraw-changed` when the version is in another release now or
+ *     the consequence confirmed no longer holds; nothing is written then.
  * @public
  */
 module.exports.withdrawFromRelease = async ( db, session, params ) => {
     requireEditor( session );
-    if ( !isObject( params ) || !hasOnly( params, [ "version" ] ) || !isId( params.version ) ) {
+    if ( !isObject( params ) || !hasOnly( params, [ "version", "release", "abandons" ] ) || !isId( params.version ) || !isId( params.release )
+        || typeof params.abandons !== "boolean" ) {
         throw refuse( "studio.refused.bad-withdraw-body" );
     }
-    const found = ( await listDevelopment( db ) ).find( ( one ) => one.version === params.version );
-    if ( !found || found.release === null ) {
-        throw refuse( "studio.refused.version-not-in-release" );
-    }
-    const overview = await releaseOverview( db, found.release.id );
+    const overview = await releaseOverview( db, params.release );
     if ( overview === null ) {
         throw refuse( "studio.refused.no-release", exceptions.httpCode.C_404 );
     }
     requireReleaseOf( session, overview );
     try {
-        await withdrawVersion( db, params.version, { actor: actorOf( session ), now: new Date() } );
+        const { abandoned } = await withdrawVersion( db, params.version, { release: params.release, abandons: params.abandons, actor: actorOf( session ),
+            now: new Date() } );
+        return { release: params.release, abandoned: abandoned };
     } catch ( error ) {
         throw refusalOf( error );
     }
-    const after = await releaseOverview( db, found.release.id );
-    return { release: found.release.id, abandoned: after !== null && after.status === RELEASE_STATUS.ABANDONED };
 };

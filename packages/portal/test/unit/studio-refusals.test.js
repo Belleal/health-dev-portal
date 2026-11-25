@@ -28,7 +28,7 @@ const exceptions = require( "@ti-engine/core/exceptions" );
 const { StaleEntryError } = require( "@health-dev-portal/data/changelog" );
 const { UploadSpecError } = require( "@health-dev-portal/data/development" );
 const { EditConflictError } = require( "@health-dev-portal/data/editing" );
-const { SubmissionRefusedError } = require( "@health-dev-portal/data/releases" );
+const { SubmissionRefusedError, WithdrawalChangedError } = require( "@health-dev-portal/data/releases" );
 const { FrozenVersionError, UnderReviewError } = require( "@health-dev-portal/data/versions" );
 const { REFUSAL, UploadRefusedError } = require( "@health-dev-portal/importer/upload" );
 const catalogue = require( "../../studio/labels.json" );
@@ -48,6 +48,8 @@ describe( "The studio's refusals", () => {
             [ new FrozenVersionError( "v1" ), "studio.refused.frozen", 422 ],
             [ new StaleEntryError( "e1", 2 ), "studio.refused.stale", 409 ],
             [ new EditConflictError( "v1", 3, 2 ), "studio.refused.stale", 409 ],
+            [ new WithdrawalChangedError( "v1", "release" ), "studio.refused.withdraw-changed", 409 ],
+            [ new WithdrawalChangedError( "v1", "abandons" ), "studio.refused.withdraw-changed", 409 ],
             ...Object.values( REFUSAL ).map( ( reason ) => [ new UploadRefusedError( reason ), `studio.refused.upload.${ reason }`, 422 ] ),
             ...SPEC_REASONS.map( ( reason ) => [ new UploadSpecError( reason, "CL009" ), `studio.refused.upload.${ reason }`, 422 ] ),
             ...RULES.map( ( rule ) => [ new SubmissionRefusedError( [ { version: "v1", rule: rule, message: "No." } ] ), `studio.refused.submit.${ rule }`, 422 ] )

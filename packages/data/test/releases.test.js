@@ -218,6 +218,9 @@ eachDatabase( "Releases", ( db ) => {
             const [ round ] = ( await read( db(), release ) ).rounds;
             assert.deepEqual( round.versions.map( ( one ) => [ one.version, one.spec ] ).sort(), [ [ mine, "e-counted" ], [ list, "CL013" ] ].sort(), read.name );
             assert.deepEqual( round.comments.map( ( one ) => [ one.version, one.spec ] ), [ [ null, null ], [ list, "CL013" ] ], read.name );
+            // An event names its version's spec too, which a screen hiding another's spec reads (CodeRabbit on PR 11).
+            assert.deepEqual( ( await read( db(), release ) ).events.map( ( one ) => [ one.event, one.version, one.spec ] ),
+                [ [ "submitted", null, null ], [ "returned", null, null ], [ "withdrawn", list, "CL013" ] ], read.name );
         }
         assert.deepEqual( ( await releaseOverview( db(), release ) ).versions.map( ( one ) => one.spec ), [ "e-counted" ], "the list has left the release" );
         await db().run( "UPDATE releases SET status = 'abandoned' WHERE id = ?", [ release ] );
@@ -236,6 +239,53 @@ eachDatabase( "Releases", ( db ) => {
         assert.deepEqual( second.versions.map( ( one ) => one.version ), [ mine ], "the round holds only what is in the release" );
         // Out of the queues the later tests read.
         await db().run( "UPDATE releases SET status = 'abandoned' WHERE id = ?", [ release ] );
+    } );
+
+    // A returned release of two fresh versions, as an editor withdraws from it.
+    const returnedPair = async ( prefix ) => {
+        const mine = await developing( `${ prefix }-mine`, "module", cleanModule( `${ prefix }-mine`, null ) );
+        const theirs = await developing( `${ prefix }-theirs`, "module", cleanModule( `${ prefix }-theirs`, null ) );
+        const release = await submitRelease( db(), { versions: [ mine, theirs ], summary: SUMMARY, actor: ACTOR, now: NOW } );
+        await returnRelease( db(), release, { comments: [ { text: "Към изданието." } ], actor: APPROVER, now: NOW } );
+        return { release, mine, theirs };
+    };
+    const statusOf = async ( release ) => ( await db().get( "SELECT status FROM releases WHERE id = ?", [ release ] ) ).status;
+    const releaseOfVersion = async ( version ) => ( await db().get( "SELECT release_id FROM versions WHERE id = ?", [ version ] ) ).release_id;
+
+    // The studio asks whether a withdrawal leaves the release, or abandons it as the last version, from what it read. Another editor's withdrawal
+    // in between made a withdrawal confirmed as leaving the release abandon it, which cannot be undone (CodeRabbit on PR 11, studio.js:1966).
+    it( "refuses a withdrawal whose consequence is no longer the one confirmed, before the batch and in it", async () => {
+        const first = await returnedPair( "e-confirmed" );
+        await withdrawVersion( db(), first.theirs, BY_EDITOR );
+        await assert.rejects( withdrawVersion( db(), first.mine, { release: first.release, abandons: false, ...BY_EDITOR } ),
+            { name: "WithdrawalChangedError", reason: "abandons" } );
+        assert.deepEqual( [ await statusOf( first.release ), await releaseOfVersion( first.mine ) ], [ "returned", first.release ], "nothing written" );
+        assert.deepEqual( await withdrawVersion( db(), first.mine, { release: first.release, abandons: true, ...BY_EDITOR } ), { abandoned: true }, "confirmed as it is" );
+        assert.equal( await statusOf( first.release ), "abandoned" );
+        // The other editor's withdrawal lands between this one's read and its batch: refused in the batch, read again, and refused by name.
+        const second = await returnedPair( "e-confirmed-raced" );
+        await assert.rejects( withdrawVersion( interleaved( db(), () => withdrawVersion( db(), second.theirs, BY_EDITOR ) ), second.mine,
+            { release: second.release, abandons: false, ...BY_EDITOR } ), { name: "WithdrawalChangedError", reason: "abandons" } );
+        assert.deepEqual( [ await statusOf( second.release ), await releaseOfVersion( second.mine ) ], [ "returned", second.release ], "nothing written" );
+        // Confirmed as abandoning, with another version left: refused too, since the release would stay.
+        const third = await returnedPair( "e-confirmed-stays" );
+        await assert.rejects( withdrawVersion( db(), third.mine, { release: third.release, abandons: true, ...BY_EDITOR } ), { name: "WithdrawalChangedError", reason: "abandons" } );
+        assert.deepEqual( await withdrawVersion( db(), third.mine, { release: third.release, abandons: false, ...BY_EDITOR } ), { abandoned: false } );
+        await db().run( "UPDATE releases SET status = 'abandoned' WHERE id = ?", [ third.release ] );
+    } );
+
+    // The studio authorises a withdrawal on the release it reads, and the data layer found the version's release again for itself: a version
+    // that had moved to another release since was withdrawn from that one, which nobody had authorised (CodeRabbit on PR 11, roles.js:209).
+    it( "withdraws a version only from the release named, never from one it has moved to since", async () => {
+        const pair = await returnedPair( "e-moved" );
+        await withdrawVersion( db(), pair.mine, BY_EDITOR );
+        const elsewhere = await submitRelease( db(), { versions: [ pair.mine ], summary: SUMMARY, actor: ACTOR, now: NOW } );
+        await returnRelease( db(), elsewhere, { comments: [ { text: "Към изданието." } ], actor: APPROVER, now: NOW } );
+        await assert.rejects( withdrawVersion( db(), pair.mine, { release: pair.release, abandons: false, ...BY_EDITOR } ), { name: "WithdrawalChangedError", reason: "release" } );
+        assert.deepEqual( [ await releaseOfVersion( pair.mine ), await statusOf( elsewhere ) ], [ elsewhere, "returned" ], "still in the release it moved to" );
+        for ( const release of [ pair.release, elsewhere ] ) {
+            await db().run( "UPDATE releases SET status = 'abandoned' WHERE id = ?", [ release ] );
+        }
     } );
 
     it( "counts a version's blocking and warning anomalies in the overview", async () => {

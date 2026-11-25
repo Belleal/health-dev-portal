@@ -1965,7 +1965,10 @@
                 const one = this.confirming;
                 this.saving = true;
                 this.statusText = label( "studio.release.withdrawing", "Withdrawing…" );
-                Alpine.store( "tiApplication" ).sendRequest( "/app/version-withdraw", "POST", { version: one.id } ).then( ( result ) => {
+                // The release asked about and the consequence the question stated go with it, and the write holds to both: by the version alone,
+                // another editor's withdrawal in between made one confirmed as leaving the release abandon it. Refused so, the release is read
+                // again, and the question asked again says what withdrawing does now.
+                Alpine.store( "tiApplication" ).sendRequest( "/app/version-withdraw", "POST", { version: one.id, release: this.id, abandons: one.abandons } ).then( ( result ) => {
                     const abandoned = Boolean( result && result.data && result.data.abandoned );
                     this.confirming = null;
                     return this.load().then( () => {

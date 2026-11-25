@@ -25,7 +25,7 @@ const exceptions = require( "@ti-engine/core/exceptions" );
 const { StaleEntryError } = require( "@health-dev-portal/data/changelog" );
 const { UploadSpecError } = require( "@health-dev-portal/data/development" );
 const { EditConflictError } = require( "@health-dev-portal/data/editing" );
-const { SubmissionRefusedError } = require( "@health-dev-portal/data/releases" );
+const { SubmissionRefusedError, WithdrawalChangedError } = require( "@health-dev-portal/data/releases" );
 const { FrozenVersionError, UnderReviewError } = require( "@health-dev-portal/data/versions" );
 const { UploadRefusedError } = require( "@health-dev-portal/importer/upload" );
 
@@ -122,6 +122,10 @@ module.exports.refuse = ( details, status = exceptions.httpCode.C_422, data = {}
 module.exports.refusalOf = ( error ) => {
     if ( error instanceof StaleEntryError || error instanceof EditConflictError ) {
         return module.exports.refuse( "studio.refused.stale", exceptions.httpCode.C_409 );
+    }
+    // A withdrawal confirmed on a release that has changed since: a clash with another person's write, as a stale edit is.
+    if ( error instanceof WithdrawalChangedError ) {
+        return module.exports.refuse( "studio.refused.withdraw-changed", exceptions.httpCode.C_409 );
     }
     if ( error instanceof UnderReviewError ) {
         return module.exports.refuse( "studio.refused.under-review" );

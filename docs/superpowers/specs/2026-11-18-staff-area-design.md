@@ -439,7 +439,12 @@ What needs this person, newest first, in sections that show only for their roles
 - **Resubmitting a returned release** is a new round of it (`submitRound`), after the editor has uploaded again and
   corrected the changelog.
 - **Withdrawing a version** asks first, in the page: the question names the version and says whether the release would
-  be left empty. A release left empty is abandoned.
+  be left empty. A release left empty is abandoned. The withdrawal names the release asked about and the consequence
+  the question stated, and the write holds to both under the release's lock: a version in another release since, or a
+  release that another withdrawal has changed so that the answer no longer holds, is refused with nothing written, and
+  the screen reads the release again and asks anew.
+- **History.** A release's events leave out those on a version whose spec the person may not see, as its rounds leave
+  out that version's changelog and comments.
 - **The release screen** shows up to 200 changelog entries per version and round, and says how many it leaves out. Plan
   9c, where the approver reviews on it, decides between paging and no cap *(plan 9b)*. The editor loses nothing by the
   cap: the Development screen shows the whole changelog, a page at a time.
