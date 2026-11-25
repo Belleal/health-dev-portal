@@ -95,7 +95,7 @@
             "conflict-choice": { "bg": "Изборът не е позволен: изберете страната на спецификацията или текущата.", "en": "That is not a choice: choose the specification's side or the current one." },
             "conflict-settled": { "bg": "Няма такъв конфликт или вече е разрешен.", "en": "There is no such conflict, or it was settled already." },
             "conflict-no-place": { "bg": "Елементът няма къде да се върне във версията в разработка.", "en": "The item has nowhere to go back to in the development version." },
-            "bad-conflict-body": { "bg": "Изборът не е във вида, който екранът праща: конфликт, страната, която се запазва, и ревизията, с която е показан.", "en": "The choice is not in the form the screen sends: a conflict, the side to keep, and the revision it was shown with." }
+            "bad-conflict-body": { "bg": "Изборът не е във вида, който екранът праща: конфликт, страната, която се запазва, и елементът и ревизията, с които е показан.", "en": "The choice is not in the form the screen sends: a conflict, the side to keep, and the item and revision it was shown with." }
         },
         "brand": {
             "title": { "bg": "НЗИС · студио", "en": "Health dev portal studio" },

@@ -441,8 +441,6 @@ describe( "Submit, my releases, and the release screen's editor side", { skip: !
         await refusalOf( await view( `release?id=${ encodeURIComponent( "a\u0000b" ) }`, "reader" ), 422, "studio.refused.no-release", "a NUL in the ID" );
     } );
 
-    // A release from before the summary was required in both languages shows the one it has, marked as that language, so that a screen
-    // reader reads it in its own (WCAG 3.1.2).
     // A withdrawal is an event on the version withdrawn. A release left holding only a limited editor's spec is theirs to see, and its events
     // gave them the other spec's withdrawn version, who withdrew it and when, which the rounds leave out (CodeRabbit on PR 11, releases.js:236).
     it( "a limited editor sees no event on a version of another's spec", async () => {
@@ -460,6 +458,8 @@ describe( "Submit, my releases, and the release screen's editor side", { skip: !
         await answerOf( await post( "version-withdraw", "editor", withdrawal( await releaseOf( release ), versions.CL009 ) ), "CL009 out" );
     } );
 
+    // A release from before the summary was required in both languages shows the one it has, marked as that language, so that a screen
+    // reader reads it in its own (WCAG 3.1.2).
     it( "shows a summary written in one language only in that language, and says which", async () => {
         const release = await data( async ( db, store ) => submitRelease( db, { versions: [ await developing( db, store, "CL013" ) ], summary: { bg: null, en: "Only in English" },
             actor: ACTORS.editor, now: new Date() } ) );

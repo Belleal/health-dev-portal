@@ -603,6 +603,15 @@ describe( "The studio's access", { skip: !SEEDED && "build the seed first: npm r
                 for ( const username of [ ...NOT_EDITORS, "editor-cl009" ] ) {
                     await refused( `${ username }: CL014's`, () => service( "version-withdraw", as( username ), body( versions.CL014, release ) ) );
                 }
+                // Authorised on their own release, a version of another one is not withdrawn from it: the write holds to the release the
+                // request was authorised on, where it once found the version's release again for itself (CodeRabbit on PR 11, roles.js:209).
+                let kept = null;
+                await refused( "editor-cl009: CL014's version, named with CL009's release", async () => {
+                    const response = await service( "version-withdraw", as( "editor-cl009" ), body( versions.CL014, fixtures.ownRelease ) );
+                    kept = response.clone();
+                    return response;
+                }, 409 );
+                assert.equal( ( await kept.json() ).exception.data.details, "studio.refused.withdraw-changed", "refused as a release that has changed" );
                 await allowed( "editor: CL014's", () => service( "version-withdraw", as( "editor" ), body( versions.CL014, release ) ) );
                 await allowed( "editor-cl009: CL009's", () => service( "version-withdraw", as( "editor-cl009" ), body( fixtures.own.version, fixtures.ownRelease ) ) );
             } );
