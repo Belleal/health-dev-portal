@@ -224,14 +224,28 @@ const counting = ( db ) => {
 
 // Child: one scenario, cold then warm, each on its own copy; the prepared inputs read back as they were written.
 const runScenario = async ( name, directory, prefix ) => {
-    const { checkUpload, loadUpload, startDevelopment } = data( "development" );
-    const { applyEdits } = data( "editing" );
     const read = v8.deserialize( fs.readFileSync( path.join( directory, `${ SCENARIOS[ name ].upload }.bin` ) ) );
     const edit = JSON.parse( fs.readFileSync( path.join( directory, "edit.json" ), "utf8" ) );
     const sampler = await startSampler();
-    for ( const round of [ "cold", "warm" ] ) {
-        const copy = POSTGRES ? await copyOf( directory, `${ prefix }_${ SCENARIOS[ name ].from }`, `${ prefix }_run` )
-            : await copyOf( directory, SCENARIOS[ name ].from, `${ name }-${ round }` );
+    // The sampler's worker is stopped, and each copy closed and removed, whatever the scenario does: left running after a scenario that
+    // failed, the worker kept this child alive, and the parent's execFileSync waited for it for good (CodeRabbit on PR 11). The scenario's
+    // own error is what the child reports.
+    try {
+        for ( const round of [ "cold", "warm" ] ) {
+            await runRound( name, directory, prefix, round, sampler, read, edit );
+        }
+    } finally {
+        await sampler.stop();
+    }
+};
+
+// One round of a scenario on its own copy, which is closed and removed whatever the scenario does.
+const runRound = async ( name, directory, prefix, round, sampler, read, edit ) => {
+    const { checkUpload, loadUpload, startDevelopment } = data( "development" );
+    const { applyEdits } = data( "editing" );
+    const copy = POSTGRES ? await copyOf( directory, `${ prefix }_${ SCENARIOS[ name ].from }`, `${ prefix }_run` )
+        : await copyOf( directory, SCENARIOS[ name ].from, `${ name }-${ round }` );
+    try {
         const { counts, db } = counting( copy.db );
         const work = {
             "check-start": () => checkUpload( db, STORE, SPEC, read ),
@@ -247,21 +261,28 @@ const runScenario = async ( name, directory, prefix ) => {
         global.gc();
         const rssBefore = Math.ceil( process.memoryUsage.rss() / MB );
         sampler.reset();
+        // The probe's turns keep the loop alive as the sampler's worker does: stopped whatever the scenario does.
         const stopProbe = startProbe();
         const started = performance.now();
-        const result = await work();
-        const totalMs = Math.round( performance.now() - started );
-        const probe = stopProbe();
+        let result = null;
+        let totalMs = 0;
+        let probe = null;
+        try {
+            result = await work();
+            totalMs = Math.round( performance.now() - started );
+        } finally {
+            probe = stopProbe();
+        }
         const peakRssMb = sampler.peak();
-        await db.close();
-        await copy.remove();
         const outcome = result && result.changes ? { changes: result.changes } : {};
         process.stdout.write( `${ JSON.stringify( { scenario: name, round: round, totalMs: totalMs, ...probe, rssBeforeMb: rssBefore, peakRssMb: peakRssMb,
             statements: counts.statements, roundTrips: counts.roundTrips, batchMs: Math.round( counts.batchMs ), longestBatchMs: Math.round( counts.longestBatchMs ),
             longestBatchStatements: counts.longestBatchStatements, nextBatchMs: Math.round( counts.nextBatchMs ), nextBatchStatements: counts.nextBatchStatements,
             ...outcome } ) }\n` );
+    } finally {
+        await copy.db.close();
+        await copy.remove();
     }
-    await sampler.stop();
 };
 
 // Child: the prepared seed and development copy, each copied into a PostgreSQL database of its own, as hdp-copy copies.
