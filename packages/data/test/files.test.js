@@ -24,7 +24,7 @@ const assert = require( "node:assert/strict" );
 const fs = require( "node:fs" );
 const os = require( "node:os" );
 const path = require( "node:path" );
-const { directoryStore, loadCatalogue, memoryStore, readSetting, storeCatalogue, storeFile, writeSetting } = require( "#files" );
+const { directoryStore, loadCatalogue, memoryStore, readSetting, storeCatalogue, settingChanges, storeFile, writeSetting } = require( "#files" );
 const { migrateSchema } = require( "#schema" );
 const { eachDatabase } = require( "./support/databases" );
 
@@ -110,6 +110,29 @@ eachDatabase( "Files and settings", ( db ) => {
         assert.equal( await readSetting( db(), "x" ), "2" );
     } );
 
+    it( "writes a setting with a change that records who set it, and lists the changes newest first", async () => {
+        const first = new Date( "2026-11-05T10:00:00Z" );
+        const second = new Date( "2026-11-06T10:00:00Z" );
+        await writeSetting( db(), "notice-days", "30", { by: "editor@example.test", at: first } );
+        await writeSetting( db(), "notice-days", "45", { by: "approver@example.test", at: second } );
+        await writeSetting( db(), "other-key", "x", { by: "editor@example.test", at: second } );
+        assert.equal( await readSetting( db(), "notice-days" ), "45" );
+        assert.deepEqual( await settingChanges( db(), { key: "notice-days" } ), [ { value: "45", by: "approver@example.test", at: second.toISOString() },
+            { value: "30", by: "editor@example.test", at: first.toISOString() } ] );
+        assert.deepEqual( await settingChanges( db(), { key: "notice-days", limit: 1 } ), [ { value: "45", by: "approver@example.test", at: second.toISOString() } ] );
+        assert.equal( ( await settingChanges( db(), { key: "other-key" } ) ).length, 1 );
+        await assert.rejects( writeSetting( db(), "notice-days", "1", { at: first } ), { name: "TypeError" } );
+        assert.equal( await readSetting( db(), "notice-days" ), "45" );
+    } );
+
+    // The catalogue is written during migration, by no one: it keeps writing as it did (the catalogue test below checks it leaves
+    // no change behind).
+    it( "writes a setting without a change as before, recording nothing", async () => {
+        await writeSetting( db(), "quiet", "1" );
+        assert.deepEqual( await db().all( "SELECT setting_key FROM setting_changes WHERE setting_key = 'quiet'" ), [] );
+        assert.deepEqual( await settingChanges( db(), { key: "quiet" } ), [] );
+    } );
+
     it( "stores the blueprint catalogue as a file and finds it again", async () => {
         const store = memoryStore();
         assert.equal( await loadCatalogue( db(), store ), null );
@@ -117,6 +140,7 @@ eachDatabase( "Files and settings", ( db ) => {
         const hash = await storeCatalogue( db(), store, catalogue );
         assert.equal( await readSetting( db(), "blueprint-catalogue" ), hash );
         assert.deepEqual( await loadCatalogue( db(), store ), catalogue );
+        assert.deepEqual( await settingChanges( db(), { key: "blueprint-catalogue" } ), [] );
         assert.deepEqual( await db().get( "SELECT content_type FROM files WHERE hash = ?", [ hash ] ), { content_type: "application/json" } );
     } );
 } );

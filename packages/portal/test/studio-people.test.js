@@ -26,6 +26,7 @@ const assert = require( "node:assert/strict" );
 // First: it sets the environment ti-engine reads as it loads.
 const { SEED, SEEDED, startPortal } = require( "./support/server" );
 const { grant, signIn } = require( "./support/staff" );
+const { namesOf } = require( "#studio/people" );
 const { formatSofia } = require( "#studio/sofia-time" );
 const { openDatabase } = require( "@health-dev-portal/data/database" );
 const { EVERY_SPEC, ROLE, grantChanges, recordSignIn } = require( "@health-dev-portal/data/staff" );
@@ -67,6 +68,13 @@ describe( "The People screen", { skip: !SEEDED && "build the seed first: npm run
     const save = ( session, body ) => fetch( `${ portal.url }/app/people-grants`, { method: "POST", redirect: "manual",
         headers: { ...json( session ), "content-type": "application/json", "x-xsrf-token": session.token, origin: portal.url }, body: JSON.stringify( body ) } );
     const grantsOf = async ( key ) => ( await withDatabase( async ( db ) => ( await require( "@health-dev-portal/data/staff" ).listPeople( db ) ) ) ).find( ( one ) => one.key === key ).grants;
+
+    it( "names every person by their key", async () => {
+        const names = await withDatabase( ( db ) => namesOf( db ) );
+        assert.ok( names instanceof Map );
+        assert.equal( names.get( "local:admin" ), "Test Admin" );
+        assert.equal( names.get( "local:nobody-at-all" ), undefined, "an actor with no row is the caller's to show as stored" );
+    } );
 
     it( "an admin lists people with their roles, specs and whether configuration made them admin", async () => {
         await grant( portal.database, "editor", [ { role: ROLE.EDITOR, spec: EVERY_SPEC } ] );

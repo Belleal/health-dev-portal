@@ -48,6 +48,29 @@ class SubmissionRefusedError extends Error {
 module.exports.SubmissionRefusedError = SubmissionRefusedError;
 
 /**
+ * A withdrawal refused because what it was confirmed on no longer holds: the version is in another release than the one
+ * named, or taking it out would no longer have the consequence confirmed, leaving the release or abandoning it. Nothing
+ * is written.
+ *
+ * @public
+ */
+class WithdrawalChangedError extends Error {
+
+    /**
+     * @param {string} version The version's ID.
+     * @param {string} reason `release` when it is in another release now, `abandons` when the consequence has changed.
+     */
+    constructor( version, reason ) {
+        super( reason === "release" ? `Version ${ version } is in another release now than the one it was to be withdrawn from.`
+            : `Withdrawing version ${ version } would no longer do what was confirmed: the release has changed since.` );
+        this.name = "WithdrawalChangedError";
+        this.version = version;
+        this.reason = reason;
+    }
+}
+module.exports.WithdrawalChangedError = WithdrawalChangedError;
+
+/**
  * The statement that records what happened to a release, or to a version outside one, with who and when (design record
  * §7.3, §10.1), numbered after every event before it.
  *
@@ -105,6 +128,23 @@ const refusalsOf = async ( db, entering, round, held ) => {
 };
 
 /**
+ * Why a version cannot be submitted now as a release of its own, by the very check `submitRelease` makes: the rules it
+ * would be refused under, each as `{ version, rule, message }`, none when it can be submitted. The studio asks it to show
+ * whether Submit is open, so that the rules are kept in one place and a new one reaches the screen with the submission.
+ *
+ * @method
+ * @param {import( "#definitions" ).Database} db
+ * @param {string} versionId
+ * @returns {Promise<Array<{version: string|null, rule: string, message: string}>>}
+ * @throws {RangeError} For a version that is none.
+ * @public
+ */
+module.exports.submissionRefusals = async ( db, versionId ) => {
+    const row = await rowOf( db, versionId );
+    return refusalsOf( db, [ row ], [ row ], [] );
+};
+
+/**
  * The statement that locks a release's row until the batch ends: every change of a release's status takes it first, then
  * checks the status it read. On PostgreSQL a status checked before any lock let an approval and a return made at once
  * both commit, the return writing over the approval (final review of plan 6b, I1).
@@ -129,10 +169,10 @@ module.exports.lockRelease = ( releaseId ) => ( { sql: "UPDATE releases SET stat
 module.exports.releaseIs = ( releaseId, status ) => ( { sql: "INSERT INTO write_guards ( reason ) SELECT 'stale' FROM releases WHERE id = ? AND status <> ?",
     params: [ releaseId, status ] } );
 
-// Each version of a round locked, then checked unchanged since its changelog was taken (§7.4); a version entering the
-// release is checked, under its lock, to be in no release yet.
-const lockedRound = ( round, entering ) => round.flatMap( ( row ) => [ ...guardStatements( row.id ), staleStatement( row.id, row.content_hash ),
-    ...( entering.includes( row ) ? [ unreleased( row.id ) ] : [] ) ] );
+// Each version of a round locked, then checked unchanged since its changelog was taken (§7.4) and free of blocking anomalies;
+// a version entering the release is checked, under its lock, to be in no release yet, and one already in it to be in it still.
+const lockedRound = ( round, entering, releaseId = null ) => round.flatMap( ( row ) => [ ...guardStatements( row.id ), staleStatement( row.id, row.content_hash ),
+    unblocked( row.id ), entering.includes( row ) ? unreleased( row.id ) : member( row.id, releaseId ) ] );
 
 // The round and each version's changelog as submitted (§7.4).
 const roundStatements = async ( db, releaseId, roundNo, round, author ) => {
@@ -150,6 +190,20 @@ const roundStatements = async ( db, releaseId, roundNo, round, author ) => {
 // the first look, and on PostgreSQL both committed while the check ran before the lock (final review of plan 6b, I1).
 const unreleased = ( versionId ) => ( { sql: "INSERT INTO write_guards ( reason ) SELECT 'stale' FROM versions WHERE id = ? AND release_id IS NOT NULL",
     params: [ versionId ] } );
+
+// A version still in the release, checked under its lock, which comes first in the batch. Read before the batch only, a version
+// withdrawn between that read and the batch was taken into the round, which went under review holding a version no longer in the
+// release (CodeRabbit on PR 11). Refused as stale, the round is read again without it.
+const member = ( versionId, releaseId ) => ( { sql: "INSERT INTO write_guards ( reason ) SELECT 'stale' FROM versions WHERE id = ? AND ( release_id IS NULL OR release_id <> ? )",
+    params: [ versionId, releaseId ] } );
+
+// A version with no blocking anomaly, checked under its lock, which comes first in the batch. The read before the batch gives
+// the reasons a person is shown; this check is what holds. An upload writes its content and then its check in two batches, and a
+// blocking anomaly that appeared after that read, with the content hash unchanged, let a submission through: an upload of
+// unchanged content blocks until its check lands, and a check that folds nothing back keeps the hash (plan 9b's final review, I1).
+// Refused as stale, the submission is read again, and refused then by name.
+const unblocked = ( versionId ) => ( { sql: `INSERT INTO write_guards ( reason ) SELECT 'stale' FROM versions WHERE id = ?
+    AND EXISTS ( SELECT 1 FROM anomalies WHERE version_id = ? AND level = ? )`, params: [ versionId, versionId, ANOMALY_LEVEL.BLOCKING ] } );
 
 // Runs a submission's batch, again from the start when a write came in between.
 const retrying = async ( db, attempt ) => {
@@ -212,6 +266,66 @@ module.exports.submitRelease = async ( db, input ) => {
     } );
 };
 
+const OPEN = Object.freeze( { version: null, rule: "open", message: "The release is under review already." } );
+
+// A release, as submitting a round reads it: one that is none, or abandoned, is no release to submit a round of.
+const releaseOf = async ( db, releaseId ) => {
+    const release = await db.get( "SELECT id, status FROM releases WHERE id = ?", [ releaseId ] );
+    if ( !release ) {
+        throw new RangeError( `There is no release ${ releaseId }.` );
+    }
+    if ( release.status === RELEASE_STATUS.ABANDONED ) {
+        throw new TypeError( `Release ${ releaseId } was abandoned.` );
+    }
+    return release;
+};
+
+// The round a release would submit, with the versions it adds, and why it may not go: nothing new in it, or the reasons
+// `refusalsOf` gives, or a version added past implementation (final review of plan 6b, I3). Read by `submitRound` and by
+// `resubmissionRefusals`, so that what the studio shows is what a submission applies.
+const roundOf = async ( db, releaseId, addIds ) => {
+    const members = [];
+    for ( const { id } of await db.all( "SELECT id FROM versions WHERE release_id = ?", [ releaseId ] ) ) {
+        members.push( await rowOf( db, id ) );
+    }
+    const added = [];
+    for ( const versionId of addIds ) {
+        added.push( await rowOf( db, versionId ) );
+    }
+    const round = [ ...members.filter( ( row ) => row.stage === STAGE.DEVELOPMENT || pending( row ) ), ...added ];
+    if ( !round.length ) {
+        return { members: members, added: added, round: round, reasons: [ { version: null, rule: "nothing", message: "Nothing in the release is new: no pending change, no version added." } ] };
+    }
+    const reasons = await refusalsOf( db, added, round, members );
+    // A version joins a release only while it is in implementation (§7.3): joining one in testing, it went on to
+    // production under the release's date, with no notice period of its own.
+    const past = members.filter( ( row ) => row.stage !== STAGE.DEVELOPMENT && row.stage !== STAGE.IMPLEMENTATION && row.stage !== STAGE.RETIRED );
+    if ( added.length && past.length ) {
+        reasons.push( ...added.map( ( row ) => ( { version: row.id, rule: "past",
+            message: `The release has gone past implementation (${ past[ 0 ].spec_id } is in ${ past[ 0 ].stage }); a version joins only a release in implementation (§7.3).` } ) ) );
+    }
+    return { members: members, added: added, round: round, reasons: reasons };
+};
+
+/**
+ * Why a release cannot go back for another round now, by the very check `submitRound` makes when nothing is added: the
+ * reasons it would be refused under, each as `{ version, rule, message }`, none when it can be submitted. It is how the studio
+ * says whether a version in a returned release can be resubmitted; a version in no release is asked of
+ * `submissionRefusals`.
+ *
+ * @method
+ * @param {import( "#definitions" ).Database} db
+ * @param {string} releaseId
+ * @returns {Promise<Array<{version: string|null, rule: string, message: string}>>} `open` while a round is under review.
+ * @throws {RangeError} For a release that is none.
+ * @throws {TypeError} For an abandoned release.
+ * @public
+ */
+module.exports.resubmissionRefusals = async ( db, releaseId ) => {
+    const release = await releaseOf( db, releaseId );
+    return release.status === RELEASE_STATUS.REVIEW ? [ OPEN ] : ( await roundOf( db, releaseId, [] ) ).reasons;
+};
+
 /**
  * Submits the next round of a release (design record §7.4): a returned release again, with its editors' changes; or an
  * accepted one, with the changes pending in implementation and any development version joining it there (§7.3). The
@@ -232,36 +346,11 @@ module.exports.submitRelease = async ( db, input ) => {
 module.exports.submitRound = async ( db, releaseId, input ) => {
     const author = authorOf( input );
     return retrying( db, async () => {
-        const release = await db.get( "SELECT id, status FROM releases WHERE id = ?", [ releaseId ] );
-        if ( !release ) {
-            throw new RangeError( `There is no release ${ releaseId }.` );
-        }
-        if ( release.status === RELEASE_STATUS.ABANDONED ) {
-            throw new TypeError( `Release ${ releaseId } was abandoned.` );
-        }
+        const release = await releaseOf( db, releaseId );
         if ( release.status === RELEASE_STATUS.REVIEW ) {
-            throw new SubmissionRefusedError( [ { version: null, rule: "open", message: "The release is under review already." } ] );
+            throw new SubmissionRefusedError( [ OPEN ] );
         }
-        const members = [];
-        for ( const { id } of await db.all( "SELECT id FROM versions WHERE release_id = ?", [ releaseId ] ) ) {
-            members.push( await rowOf( db, id ) );
-        }
-        const added = [];
-        for ( const versionId of input.add || [] ) {
-            added.push( await rowOf( db, versionId ) );
-        }
-        const round = [ ...members.filter( ( row ) => row.stage === STAGE.DEVELOPMENT || pending( row ) ), ...added ];
-        if ( !round.length ) {
-            throw new SubmissionRefusedError( [ { version: null, rule: "nothing", message: "Nothing in the release is new: no pending change, no version added." } ] );
-        }
-        const reasons = await refusalsOf( db, added, round, members );
-        // A version joins a release only while it is in implementation (§7.3): joining one in testing, it went on to
-        // production under the release's date, with no notice period of its own (final review of plan 6b, I3).
-        const past = members.filter( ( row ) => row.stage !== STAGE.DEVELOPMENT && row.stage !== STAGE.IMPLEMENTATION && row.stage !== STAGE.RETIRED );
-        if ( added.length && past.length ) {
-            reasons.push( ...added.map( ( row ) => ( { version: row.id, rule: "past",
-                message: `The release has gone past implementation (${ past[ 0 ].spec_id } is in ${ past[ 0 ].stage }); a version joins only a release in implementation (§7.3).` } ) ) );
-        }
+        const { added, round, reasons } = await roundOf( db, releaseId, input.add || [] );
         if ( reasons.length ) {
             throw new SubmissionRefusedError( reasons );
         }
@@ -271,7 +360,7 @@ module.exports.submitRound = async ( db, releaseId, input ) => {
             // The release is as it was read: a decision or another round in between makes this one stale.
             module.exports.lockRelease( releaseId ),
             module.exports.releaseIs( releaseId, release.status ),
-            ...lockedRound( round, added ),
+            ...lockedRound( round, added, releaseId ),
             { sql: "UPDATE releases SET status = ? WHERE id = ?", params: [ RELEASE_STATUS.REVIEW, releaseId ] },
             ...added.map( ( row ) => ( { sql: "UPDATE versions SET release_id = ? WHERE id = ?", params: [ releaseId, row.id ] } ) ),
             ...await roundStatements( db, releaseId, roundNo, round, author ),
@@ -281,8 +370,10 @@ module.exports.submitRound = async ( db, releaseId, input ) => {
     } );
 };
 
-const lastRound = async ( db, releaseId ) => db.get( "SELECT round_no, submitted_by, submitted_at, decision, decided_by, decided_at FROM rounds WHERE release_id = ? ORDER BY round_no DESC LIMIT 1",
-    [ releaseId ] );
+// The last round, with its comments counted in the same read: the studio's list of releases says how many there are, and a read
+// per release of the comments themselves would carry their texts for nothing.
+const lastRound = async ( db, releaseId ) => db.get( `SELECT r.round_no, r.submitted_by, r.submitted_at, r.decision, r.decided_by, r.decided_at,
+    ( SELECT COUNT( * ) FROM comments c WHERE c.round_id = r.id ) AS comments FROM rounds r WHERE r.release_id = ? ORDER BY r.round_no DESC LIMIT 1`, [ releaseId ] );
 
 /**
  * Releases for a queue (design record §7.4): the approver's — every release under review — and an editor's — every
@@ -306,13 +397,38 @@ module.exports.listReleases = async ( db, filter = {} ) => {
         }
         const versions = await db.all( "SELECT id, spec_id, number, stage FROM versions WHERE release_id = ?", [ row.id ] );
         releases.push( { id: row.id, status: row.status, summary: { bg: row.summary_bg, en: row.summary_en }, plannedOn: row.planned_on,
-            round: round ? { number: round.round_no, submittedBy: round.submitted_by, submittedAt: round.submitted_at, decision: round.decision } : null,
+            // PostgreSQL gives a count as a bigint, which its driver hands over as text.
+            round: round ? { number: round.round_no, submittedBy: round.submitted_by, submittedAt: round.submitted_at, decision: round.decision, comments: Number( round.comments ) } : null,
             versions: versions.map( ( version ) => ( { id: version.id, spec: version.spec_id, number: version.number, stage: version.stage } ) ) } );
     }
     // Sorted here, never by SQL: the two databases order text differently (design record §3.2).
     const at = ( release ) => release.round ? release.round.submittedAt : "";
     return releases.sort( ( a, b ) => at( a ) < at( b ) ? -1 : at( a ) > at( b ) ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0 );
 };
+
+// A release's rounds, each with the changelog it was submitted with and its comments: one read per table, grouped here, so the
+// number of rounds costs nothing more. Each snapshot and each comment on a version names its spec, read with it: a version withdrawn
+// since has left the release's versions, which were the only other place to learn it from.
+const roundsOf = async ( db, releaseId ) => {
+    const rounds = await db.all( "SELECT id, round_no, submitted_by, submitted_at, decision, decided_by, decided_at FROM rounds WHERE release_id = ? ORDER BY round_no", [ releaseId ] );
+    const snapshots = await db.all( `SELECT rv.round_id, rv.version_id, v.spec_id, rv.content_hash, rv.changelog FROM round_versions rv JOIN versions v ON v.id = rv.version_id
+        WHERE rv.round_id IN ( SELECT id FROM rounds WHERE release_id = ? )`, [ releaseId ] );
+    const comments = await db.all( `SELECT c.id, c.round_id, c.comment_no, c.version_id, v.spec_id, c.target, c.text, c.author, c.created_at FROM comments c
+        LEFT JOIN versions v ON v.id = c.version_id WHERE c.round_id IN ( SELECT id FROM rounds WHERE release_id = ? ) ORDER BY c.comment_no`, [ releaseId ] );
+    return rounds.map( ( round ) => ( { id: round.id, number: round.round_no, submittedBy: round.submitted_by, submittedAt: round.submitted_at, decision: round.decision,
+        decidedBy: round.decided_by, decidedAt: round.decided_at,
+        versions: snapshots.filter( ( snapshot ) => snapshot.round_id === round.id )
+            .map( ( snapshot ) => ( { version: snapshot.version_id, spec: snapshot.spec_id, contentHash: snapshot.content_hash, changelog: JSON.parse( snapshot.changelog ) } ) ),
+        comments: comments.filter( ( comment ) => comment.round_id === round.id ).map( ( comment ) => ( { id: comment.id, number: comment.comment_no, version: comment.version_id,
+            spec: comment.version_id === null ? null : comment.spec_id, target: comment.target, text: comment.text, author: comment.author, at: comment.created_at } ) ) } ) );
+};
+
+// Each event on a version names its spec, read with it, as a round's snapshot does: a version withdrawn has left the release's versions, and a
+// screen that hides another's spec must know whose the event is (CodeRabbit on PR 11).
+const eventsOf = async ( db, releaseId ) => ( await db.all( `SELECT e.event_no, e.event, e.actor, e.at, e.version_id, v.spec_id, e.details FROM release_events e
+    LEFT JOIN versions v ON v.id = e.version_id WHERE e.release_id = ? ORDER BY e.event_no`, [ releaseId ] ) )
+    .map( ( event ) => ( { number: event.event_no, event: event.event, actor: event.actor, at: event.at, version: event.version_id,
+        spec: event.version_id === null ? null : event.spec_id, details: JSON.parse( event.details ) } ) );
 
 /**
  * A release as staff see it (design record §7.3–§7.4): its versions, each with its anomalies so the warnings reach the
@@ -338,22 +454,42 @@ module.exports.loadRelease = async ( db, releaseId ) => {
             anomalies: await loadAnomalies( db, id ),
             pending: version.stage === STAGE.IMPLEMENTATION && approved && version.content ? compareContents( version.kind, approved, version.content ) : null } );
     }
-    const rounds = [];
-    for ( const round of await db.all( "SELECT id, round_no, submitted_by, submitted_at, decision, decided_by, decided_at FROM rounds WHERE release_id = ? ORDER BY round_no",
-        [ releaseId ] ) ) {
-        const snapshots = await db.all( "SELECT version_id, content_hash, changelog FROM round_versions WHERE round_id = ?", [ round.id ] );
-        const comments = await db.all( "SELECT id, comment_no, version_id, target, text, author, created_at FROM comments WHERE round_id = ? ORDER BY comment_no", [ round.id ] );
-        rounds.push( { id: round.id, number: round.round_no, submittedBy: round.submitted_by, submittedAt: round.submitted_at, decision: round.decision,
-            decidedBy: round.decided_by, decidedAt: round.decided_at,
-            versions: snapshots.map( ( snapshot ) => ( { version: snapshot.version_id, contentHash: snapshot.content_hash, changelog: JSON.parse( snapshot.changelog ) } ) ),
-            comments: comments.map( ( comment ) => ( { id: comment.id, number: comment.comment_no, version: comment.version_id, target: comment.target, text: comment.text,
-                author: comment.author, at: comment.created_at } ) ) } );
-    }
-    const events = await db.all( "SELECT event_no, event, actor, at, version_id, details FROM release_events WHERE release_id = ? ORDER BY event_no", [ releaseId ] );
+    const rounds = await roundsOf( db, releaseId );
     return { id: row.id, status: row.status, summary: { bg: row.summary_bg, en: row.summary_en }, noticeDays: row.notice_days, plannedOn: row.planned_on,
-        createdAt: row.created_at, versions: versions, rounds: rounds,
-        events: events.map( ( event ) => ( { number: event.event_no, event: event.event, actor: event.actor, at: event.at, version: event.version_id,
-            details: JSON.parse( event.details ) } ) ) };
+        createdAt: row.created_at, versions: versions, rounds: rounds, events: await eventsOf( db, releaseId ) };
+};
+
+/**
+ * A release as the studio's release screens show it: `loadRelease` without any version's content, which for a code list of
+ * 39,005 items is heavy to decode and which these screens never show. Each version carries its anomalies counted by level and
+ * its open conflicts counted; the rounds, with their comments and changelog snapshots, and the events are as `loadRelease`
+ * gives them. One read per table, however many versions the release holds.
+ *
+ * @method
+ * @param {import( "#definitions" ).Database} db
+ * @param {string} releaseId
+ * @returns {Promise<import( "#definitions" ).ReleaseOverview|null>} `null` when there is no such release.
+ * @public
+ */
+module.exports.releaseOverview = async ( db, releaseId ) => {
+    const row = await db.get( "SELECT id, status, summary_bg, summary_en, notice_days, planned_on, created_at FROM releases WHERE id = ?", [ releaseId ] );
+    if ( !row ) {
+        return null;
+    }
+    const members = await db.all( "SELECT v.id, v.spec_id, s.kind, v.number, v.stage FROM versions v JOIN specs s ON s.id = v.spec_id WHERE v.release_id = ?", [ releaseId ] );
+    const anomalies = new Map();
+    for ( const count of await db.all( `SELECT a.version_id, a.level, COUNT( * ) AS n FROM anomalies a JOIN versions v ON v.id = a.version_id WHERE v.release_id = ?
+        GROUP BY a.version_id, a.level`, [ releaseId ] ) ) {
+        anomalies.set( `${ count.version_id }|${ count.level }`, Number( count.n ) );
+    }
+    const conflicts = new Map( ( await db.all( `SELECT c.version_id, COUNT( * ) AS n FROM conflicts c JOIN versions v ON v.id = c.version_id WHERE v.release_id = ?
+        GROUP BY c.version_id`, [ releaseId ] ) ).map( ( count ) => [ count.version_id, Number( count.n ) ] ) );
+    return { id: row.id, status: row.status, summary: { bg: row.summary_bg, en: row.summary_en }, noticeDays: row.notice_days, plannedOn: row.planned_on,
+        createdAt: row.created_at,
+        versions: members.map( ( version ) => ( { id: version.id, spec: version.spec_id, kind: version.kind, number: version.number, stage: version.stage,
+            anomalies: { blocking: anomalies.get( `${ version.id }|${ ANOMALY_LEVEL.BLOCKING }` ) || 0, warning: anomalies.get( `${ version.id }|${ ANOMALY_LEVEL.WARNING }` ) || 0 },
+            conflicts: conflicts.get( version.id ) || 0 } ) ),
+        rounds: await roundsOf( db, releaseId ), events: await eventsOf( db, releaseId ) };
 };
 
 // What a development version starts from once the version it started from is gone: the most advanced left (§7.5).
@@ -426,17 +562,28 @@ module.exports.abandonRelease = async ( db, store, releaseId, input ) => {
     }
 };
 
+// The versions of a release other than one, in no retired stage: what keeps the release from being abandoned when that one leaves.
+const OTHERS_LEFT = "SELECT 1 FROM versions WHERE release_id = ? AND id <> ? AND stage <> ?";
+
 /**
  * Takes a development version out of its release (final review of plan 6b, I4): one added by a round the approver
  * returned, or one of a release returned before its first approval. Otherwise nothing took it out, and it held its
  * release short of testing for good. A release left with no version is abandoned. The version is free to be submitted
  * again, alone or in another release.
  *
+ * What a person confirmed is held to the write, under the release's lock: the release they were asked about (`release`),
+ * and whether taking the version out abandons it (`abandons`). Read before the batch only, a version that had moved to
+ * another release was withdrawn from that one, and another editor's withdrawal made one confirmed as leaving the release
+ * abandon it (CodeRabbit on PR 11).
+ *
  * @method
  * @param {import( "#definitions" ).Database} db
  * @param {string} versionId
- * @param {{actor: string, now: Date}} input
- * @returns {Promise<void>}
+ * @param {{release?: string, abandons?: boolean, actor: string, now: Date}} input `release` and `abandons`, when given, are what
+ *     the withdrawal was confirmed on.
+ * @returns {Promise<{abandoned: boolean}>} Whether the release, left with no version, was abandoned.
+ * @throws {WithdrawalChangedError} When the version is in another release than `release`, or the withdrawal would not now do
+ *     what `abandons` says; nothing is written.
  * @throws {import( "#versions" ).UnderReviewError} While its release is under review.
  * @throws {TypeError} For a version not in development or in no release, or no author.
  * @throws {RangeError} For a version that is none.
@@ -444,26 +591,36 @@ module.exports.abandonRelease = async ( db, store, releaseId, input ) => {
  */
 module.exports.withdrawVersion = async ( db, versionId, input ) => {
     const author = authorOf( input );
-    await retrying( db, async () => {
+    return retrying( db, async () => {
         const row = await rowOf( db, versionId );
         if ( row.stage !== STAGE.DEVELOPMENT || row.release_id === null ) {
             throw new TypeError( `Version ${ versionId } is not a development version in a release.` );
         }
+        if ( input.release !== undefined && row.release_id !== input.release ) {
+            throw new WithdrawalChangedError( versionId, "release" );
+        }
         const release = await db.get( "SELECT id, status FROM releases WHERE id = ?", [ row.release_id ] );
         if ( release.status === RELEASE_STATUS.REVIEW ) {
             throw new UnderReviewError( versionId );
+        }
+        const abandons = !await db.get( OTHERS_LEFT, [ release.id, versionId, STAGE.RETIRED ] );
+        if ( input.abandons !== undefined && input.abandons !== abandons ) {
+            throw new WithdrawalChangedError( versionId, "abandons" );
         }
         return { statements: [
             module.exports.lockRelease( release.id ),
             module.exports.releaseIs( release.id, release.status ),
             ...guardStatements( versionId ),
             { sql: "INSERT INTO write_guards ( reason ) SELECT 'stale' FROM versions WHERE id = ? AND ( release_id IS NULL OR release_id <> ? )", params: [ versionId, release.id ] },
+            // Whether anything is left is checked here, under the release's lock, as it was read: counted before the batch only, two
+            // withdrawals at once each saw the other's version, and the empty release was never abandoned (review of PR 18). Changed
+            // meanwhile, the withdrawal is read again, and refused then if it was confirmed otherwise.
+            { sql: `INSERT INTO write_guards ( reason ) SELECT 'stale' WHERE ${ abandons ? "" : "NOT " }EXISTS ( ${ OTHERS_LEFT } )`,
+                params: [ release.id, versionId, STAGE.RETIRED ] },
             { sql: "UPDATE versions SET release_id = NULL WHERE id = ?", params: [ versionId ] },
-            // Whether anything is left is decided here, under the release's lock: counted before the batch, two
-            // withdrawals at once each saw the other's version, and the empty release was never abandoned (review of PR 18).
             { sql: "UPDATE releases SET status = ? WHERE id = ? AND NOT EXISTS ( SELECT 1 FROM versions WHERE release_id = ? AND stage <> ? )",
                 params: [ RELEASE_STATUS.ABANDONED, release.id, release.id, STAGE.RETIRED ] },
             module.exports.eventStatement( { release: release.id, version: versionId, event: RELEASE_EVENT.WITHDRAWN, author: author } )
-        ], result: undefined };
+        ], result: { abandoned: abandons } };
     } );
 };

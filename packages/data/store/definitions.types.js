@@ -108,7 +108,11 @@
  * @property {string} key The item's key.
  * @property {Object|null} base Before the approved change.
  * @property {Object|null} upstream After it.
- * @property {Object|null} current In development, when the change came.
+ * @property {Object|null} current In development, when the change came; nothing updates it after.
+ * @property {Object|null} now In development now: what both choices act on, and what a screen shows as the editor's side;
+ *     `null` when development does not have it.
+ * @property {number|null} item The development item's number now, which a choice names with its revision: another item put
+ *     under the same key can reach the same revision; `null` when development does not have it.
  * @property {number|null} revision The development item's revision now, which a choice is made against; `null` when
  *     development does not have it.
  */
@@ -122,11 +126,11 @@
  * @property {string|null} decision `approved` or `returned`; `null` while under review.
  * @property {string|null} decidedBy
  * @property {string|null} decidedAt
- * @property {Array<{version: string, contentHash: string|null, changelog: Object[]}>} versions Each version's changelog
- *     as submitted.
- * @property {Array<{id: string, number: number, version: string|null, target: string|null, text: string, author: string,
- *     at: string}>} comments `version` and `target` are `null` for the release as a whole; `target` is an item key or
- *     `changelog:<entry id>`.
+ * @property {Array<{version: string, spec: string, contentHash: string|null, changelog: Object[]}>} versions Each version's
+ *     changelog as submitted, with its spec, which holds for a version withdrawn from the release since.
+ * @property {Array<{id: string, number: number, version: string|null, spec: string|null, target: string|null, text: string,
+ *     author: string, at: string}>} comments `version`, `spec` and `target` are `null` for the release as a whole; `target` is
+ *     an item key or `changelog:<entry id>`.
  */
 
 /**
@@ -141,7 +145,24 @@
  *     base: string|null, anomalies: Object[], pending: Object[]|null}>} versions `pending` is the difference from a version
  *     in implementation's approved content to its current one, which a round there is reviewed by; `null` elsewhere.
  * @property {Round[]} rounds
- * @property {Array<{number: number, event: string, actor: string, at: string, version: string|null, details: Object}>} events
+ * @property {Array<{number: number, event: string, actor: string, at: string, version: string|null, spec: string|null, details: Object}>} events
+ *     `version` and its `spec` are `null` for an event on the release as a whole.
+ */
+
+/**
+ * @typedef {Object} ReleaseOverview A release without its versions' content, for the studio's release screens: what
+ *     `loadRelease` gives, but for each version's content, anomalies and pending differences.
+ * @property {string} id
+ * @property {string} status
+ * @property {{bg: string|null, en: string|null}} summary
+ * @property {number|null} noticeDays
+ * @property {string|null} plannedOn
+ * @property {string} createdAt
+ * @property {Array<{id: string, spec: string, kind: string, number: string|null, stage: string, anomalies: {blocking: number,
+ *     warning: number}, conflicts: number}>} versions `anomalies` are counted by level; `conflicts` are the open ones.
+ * @property {Round[]} rounds
+ * @property {Array<{number: number, event: string, actor: string, at: string, version: string|null, spec: string|null, details: Object}>} events
+ *     `version` and its `spec` are `null` for an event on the release as a whole.
  */
 
 /**
@@ -150,7 +171,8 @@
  * @property {string} status
  * @property {{bg: string|null, en: string|null}} summary
  * @property {string|null} plannedOn
- * @property {{number: number, submittedBy: string, submittedAt: string, decision: string|null}|null} round The last.
+ * @property {{number: number, submittedBy: string, submittedAt: string, decision: string|null, comments: number}|null} round
+ *     The last, with how many comments it has.
  * @property {Array<{id: string, spec: string, number: string|null, stage: string}>} versions
  */
 

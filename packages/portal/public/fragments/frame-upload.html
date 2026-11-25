@@ -1,0 +1,126 @@
+<!--
+    Upload (editors only, plan 9b): a spec and a file, checked first, which writes nothing, then loaded into the spec's
+    development version. The fragment's roles gate this HTML; /app/upload-specs and the upload route check the role and the
+    editor's specs again themselves. A module's workbook and a code list's CSV do not say which spec they are, so the
+    chosen spec is named beside the file and again on the check's result, before Load can be pressed. Alpine runs in CSP
+    mode, so tiStudioUpload does every comparison and writes every line; the template reads plain properties and calls its
+    methods. Every value is shown by x-text, never as markup: a file's name and an anomaly's message come from the file.
+-->
+<div class="ti-page" x-data="tiStudioUpload">
+
+    <div class="ti-page-head">
+        <div class="ti-page-eyebrow" x-text-label="studio.upload.eyebrow">Editing</div>
+        <h1 class="ti-page-title" x-text-label="studio.upload.title">Upload into development</h1>
+        <p class="ti-page-subtitle" x-text-label="studio.upload.intro">Choose a spec and a file. The file is checked first, and nothing is written; then load it into the spec's development version.</p>
+    </div>
+
+    <!-- What the screen is doing, a refusal, or a result, announced as it changes. Outside every x-if, so the region is in
+         the page before its first text is written, which a screen reader needs in order to announce it. -->
+    <p id="ti-upload-status" class="ti-upload-status" role="status" aria-live="polite" x-text="statusText"></p>
+
+    <template x-if="busy">
+        <div class="ti-empty-state">
+            <div class="ti-empty-state-title" x-text-label="studio.home.loading">Loading…</div>
+        </div>
+    </template>
+
+    <template x-if="hasNoSpecs()">
+        <div class="ti-empty-state">
+            <div class="ti-empty-state-title" x-text-label="studio.upload.no-specs">You have no spec to upload into.</div>
+        </div>
+    </template>
+
+    <template x-if="hasSpecs()">
+        <section id="ti-upload-work" class="ti-panel" aria-labelledby="ti-upload-form-title" x-bind:aria-busy="isWorking()">
+            <h2 id="ti-upload-form-title" x-text-label="studio.upload.form-title">Spec and file</h2>
+            <div>
+                <label for="ti-upload-spec" x-text-label="studio.upload.spec">Spec</label>
+                <select id="ti-upload-spec" name="ti-upload-spec" x-model="spec" x-bind:disabled="isWorking()" @change="chooseSpec( $event.target.value )">
+                    <template x-for="one in specs" x-bind:key="one.id">
+                        <option x-bind:value="one.id" x-text="one.text"></option>
+                    </template>
+                </select>
+            </div>
+            <div>
+                <label for="ti-upload-file" x-text-label="studio.upload.file">File</label>
+                <input type="file" id="ti-upload-file" name="ti-upload-file" accept=".xlsx,.csv" aria-describedby="ti-upload-target ti-upload-file-hint ti-upload-limits"
+                       x-bind:disabled="isWorking()" @change="chooseFile( $event )"/>
+                <p id="ti-upload-target" class="ti-upload-target">
+                    <span x-text-label="studio.upload.target">To be checked and loaded into:</span>
+                    <strong x-text="targetText"></strong>
+                </p>
+                <p id="ti-upload-file-hint" x-text-label="studio.upload.file-hint">A module or the business rules: its workbook (.xlsx). A code list: a CSV as the portal offers it for download, or a workbook of its one sheet (.xlsx).</p>
+            </div>
+            <div id="ti-upload-limits">
+                <h3 x-text-label="studio.upload.limits">Limits</h3>
+                <ul>
+                    <template x-for="one in limitLines" x-bind:key="one.id">
+                        <li x-text="one.text"></li>
+                    </template>
+                </ul>
+            </div>
+            <ul>
+                <li x-text-label="studio.upload.change-notes">A workbook's Change Notes sheet is not read: the changelog is the portal's own, written from what the file changes.</li>
+                <template x-if="isCodeList()">
+                    <li x-text-label="studio.upload.code-list-fields">For a code list, the list's own fields stay as they are.</li>
+                </template>
+            </ul>
+            <div>
+                <button type="button" id="ti-upload-check" class="ti-btn" x-bind:disabled="cannotCheck()" @click="check()" x-text-label="studio.upload.check">Check</button>
+                <button type="button" id="ti-upload-load" class="ti-btn primary" aria-describedby="ti-upload-load-hint" x-bind:disabled="cannotLoad()" @click="confirmLoad()"
+                        x-text-label="studio.upload.load">Load into development</button>
+                <p id="ti-upload-load-hint" x-text-label="studio.upload.load-hint">Only the file you have just checked loads, into the same spec. Another file or another spec needs a new check.</p>
+            </div>
+
+            <template x-if="hasResult()">
+                <section id="ti-upload-result" aria-labelledby="ti-upload-result-title">
+                    <h3 id="ti-upload-result-title" x-text="resultTitle"></h3>
+                    <template x-if="hasChanges()">
+                        <p x-text="changesText"></p>
+                    </template>
+                    <p x-text="countsText"></p>
+                    <template x-if="hasNoAnomalies()">
+                        <p x-text-label="studio.upload.no-anomalies">No anomalies.</p>
+                    </template>
+                    <!-- Blocking first, each list under a heading that says its level and each line its level again: the split is
+                         never told by colour alone (WCAG 1.4.1). -->
+                    <template x-if="hasBlocking()">
+                        <div>
+                            <h4 x-text="blockingTitle"></h4>
+                            <p x-text-label="studio.upload.blocking-hint">Blocking anomalies are saved with the version and stop it being submitted until they are mended; they do not stop the load.</p>
+                            <ul>
+                                <template x-for="one in blocking" x-bind:key="one.id">
+                                    <li>
+                                        <span x-text="one.lead"></span>
+                                        <!-- The importer writes its messages in English; a type the studio names itself is in the screen's language. The line says which. -->
+                                        <span x-bind:lang="one.lang" x-text="one.message"></span>
+                                    </li>
+                                </template>
+                            </ul>
+                            <template x-if="hasMoreBlocking()">
+                                <p x-text="moreBlockingText"></p>
+                            </template>
+                        </div>
+                    </template>
+                    <template x-if="hasWarnings()">
+                        <div>
+                            <h4 x-text="warningsTitle"></h4>
+                            <ul>
+                                <template x-for="one in warnings" x-bind:key="one.id">
+                                    <li>
+                                        <span x-text="one.lead"></span>
+                                        <span x-bind:lang="one.lang" x-text="one.message"></span>
+                                    </li>
+                                </template>
+                            </ul>
+                            <template x-if="hasMoreWarnings()">
+                                <p x-text="moreWarningsText"></p>
+                            </template>
+                        </div>
+                    </template>
+                </section>
+            </template>
+        </section>
+    </template>
+
+</div>

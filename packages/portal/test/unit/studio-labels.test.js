@@ -45,6 +45,23 @@ describe( "The studio's labels", () => {
         }
     } );
 
+    // Two Bulgarian labels were wrong on screen: one glossed "издание" with the English "(release)", and one wrote "във" before a word that
+    // does not start with в or ф, where Bulgarian writes "в" (plan 9b's final review, deferred minors).
+    it( "no Bulgarian label glosses a word in English, or writes \"във\" where Bulgarian writes \"в\"", () => {
+        const found = [];
+        for ( const [ key, value ] of leavesOf( catalogue ) ) {
+            if ( /\brelease\b/i.test( value.bg ) ) {
+                found.push( `${ key }: ${ value.bg }` );
+            }
+            for ( const [ , next ] of value.bg.matchAll( /(?:^|[\s(„])[Вв]ъв\s+(\S)/gu ) ) {
+                if ( !/[ВвФф]/u.test( next ) ) {
+                    found.push( `${ key }: ${ value.bg }` );
+                }
+            }
+        }
+        assert.deepEqual( found, [] );
+    } );
+
     it( "every key a studio fragment names is in the catalogue", () => {
         const keys = new Set( leavesOf( catalogue ).map( ( [ key ] ) => key ) );
         const directory = path.join( __dirname, "..", "..", "public", "fragments" );
@@ -85,7 +102,7 @@ describe( "The studio's labels", () => {
         const keys = new Set( leavesOf( catalogue ).map( ( [ key ] ) => key ) );
         const directory = path.join( __dirname, "..", "..", "studio" );
         const raised = fs.readdirSync( directory ).filter( ( name ) => name.endsWith( ".js" ) )
-            .flatMap( ( name ) => [ ...fs.readFileSync( path.join( directory, name ), "utf8" ).matchAll( /"(studio\.refused\.[\w-]+)"/g ) ].map( ( match ) => match[ 1 ] ) );
+            .flatMap( ( name ) => [ ...fs.readFileSync( path.join( directory, name ), "utf8" ).matchAll( /"(studio\.refused\.[\w.-]+)"/g ) ].map( ( match ) => match[ 1 ] ) );
         assert.ok( raised.length >= 10, "the sweep found the refusals" );
         for ( const key of new Set( raised ) ) {
             assert.ok( keys.has( key ), key );
@@ -106,5 +123,17 @@ describe( "The studio's labels", () => {
                 assert.ok( typeof title[ language ] === "string" && title[ language ].trim() !== "", `${ screen } (${ language })` );
             }
         }
+    } );
+
+    // Upload takes a code list's CSV as well as a workbook: named "Upload a workbook", the entry told an editor holding a CSV it was not for
+    // them (CodeRabbit on PR 11). The screen itself says which files it reads.
+    it( "the Upload entry and its title name no one kind of file, and the sidebar's own text is the label's", () => {
+        for ( const label of [ catalogue.interface.topbar.upload, catalogue.studio.nav.upload ] ) {
+            assert.doesNotMatch( label.en, /workbook|CSV/i );
+            assert.doesNotMatch( label.bg, /работна книга|CSV/i );
+        }
+        const sidebar = fs.readFileSync( path.join( __dirname, "..", "..", "public", "fragments", "components", "component-sidebar.html" ), "utf8" );
+        assert.equal( sidebar.includes( "Upload a workbook" ), false, "no fallback text says otherwise before the labels load" );
+        assert.ok( sidebar.includes( catalogue.studio.nav.upload.en ), "the fallback text is the English label" );
     } );
 } );

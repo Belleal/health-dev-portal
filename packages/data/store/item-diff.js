@@ -16,22 +16,13 @@
  */
 
 const crypto = require( "node:crypto" );
-const { itemKeys } = require( "@health-dev-portal/spec-model/differences" );
+// The model's own comparison of an item's fields, shared from the model rather than copied here, so the data layer's idea of
+// an unchanged item cannot drift from the changelog's (review of plan 9b, Task 4b).
+const { itemKeys, sameValue } = require( "@health-dev-portal/spec-model/differences" );
 const { SPEC_KIND } = require( "@health-dev-portal/spec-model/kinds" );
 const { decodeRows } = require( "#items" );
 
 const sha256 = ( text ) => crypto.createHash( "sha256" ).update( text ).digest( "hex" );
-
-// The same value whatever order its keys were written in: stored data and an edited item may differ only in that.
-const canonical = ( value ) => {
-    if ( Array.isArray( value ) ) {
-        return `[${ value.map( canonical ).join( "," ) }]`;
-    }
-    if ( value && typeof value === "object" ) {
-        return `{${ Object.keys( value ).sort().map( ( key ) => `${ JSON.stringify( key ) }:${ canonical( value[ key ] ) }` ).join( "," ) }}`;
-    }
-    return JSON.stringify( value === undefined ? null : value );
-};
 
 // Bindings are derived, but matched by their identity like any item, so a save that leaves them as they were moves none.
 const BINDINGS = Object.freeze( [
@@ -59,6 +50,7 @@ const keyedItems = ( kind, content ) => {
 /**
  * Whether two items' stored data hold the same fields and values, whatever order they were written in. Both are compared
  * as written: a field set to undefined is not written, and compared before writing it differed from a row without it.
+ * The same text is the same data at once; otherwise both are parsed and compared by the model's `sameValue`.
  *
  * @method
  * @param {string} left JSON, as `items.data` holds it.
@@ -66,7 +58,7 @@ const keyedItems = ( kind, content ) => {
  * @returns {boolean}
  * @public
  */
-module.exports.sameData = ( left, right ) => canonical( JSON.parse( left ) ) === canonical( JSON.parse( right ) );
+module.exports.sameData = ( left, right ) => left === right || sameValue( JSON.parse( left ), JSON.parse( right ) );
 
 /**
  * The version's next item number once a diff is written: past every number it inserts.
@@ -89,10 +81,20 @@ module.exports.nextAfter = ( next, diff ) => diff.inserts.reduce( ( highest, row
  * @returns {Map<string, import( "#definitions" ).ItemRow>}
  * @public
  */
-module.exports.keyRows = ( kind, rows ) => {
-    const { content, rowOf } = decodeRows( kind, null, null, rows );
-    return new Map( [ ...keyedItems( kind, content ) ].map( ( [ key, item ] ) => [ key, rowOf.get( item.node ) ] ) );
-};
+module.exports.keyRows = ( kind, rows ) => module.exports.keyDecoded( kind, decodeRows( kind, null, null, rows ) );
+
+/**
+ * Stored rows under their item keys, as `keyRows` gives them, from a decoding of the rows already made: a write that
+ * decodes a version's rows for its own use keys them from that decoding instead of making another (plan 9b, Task 4b).
+ * Keyed before the decoded content is given to anything that might change it.
+ *
+ * @method
+ * @param {string} kind One of `SPEC_KIND`: module, code-list or rules.
+ * @param {{content: Object, rowOf: Map<Object, import( "#definitions" ).ItemRow>}} decoded What `decodeRows` gave.
+ * @returns {Map<string, import( "#definitions" ).ItemRow>}
+ * @private
+ */
+module.exports.keyDecoded = ( kind, decoded ) => new Map( [ ...keyedItems( kind, decoded.content ) ].map( ( [ key, item ] ) => [ key, decoded.rowOf.get( item.node ) ] ) );
 
 /**
  * What it takes to make stored rows hold a new content, matching them by item key (plan 6a, decision 3).
@@ -111,8 +113,24 @@ module.exports.keyRows = ( kind, rows ) => {
  *     moves: import( "#definitions" ).ItemRow[]}} Rows as they are to be written; deletes as they were.
  * @public
  */
-module.exports.diffRows = ( kind, stored, content, next ) => {
-    const before = module.exports.keyRows( kind, stored );
+module.exports.diffRows = ( kind, stored, content, next ) => module.exports.diffKeyed( kind, module.exports.keyRows( kind, stored ), stored, content, next );
+
+/**
+ * `diffRows`, with the stored rows already under their keys (`keyDecoded`).
+ *
+ * @method
+ * @param {string} kind One of `SPEC_KIND`: module, code-list or rules.
+ * @param {Map<string, import( "#definitions" ).ItemRow>} before The stored rows by key, as `keyRows` gives them.
+ * @param {import( "#definitions" ).ItemRow[]} stored The same rows, with their revisions.
+ * @param {Object} content
+ * @param {number} [next] As for `diffRows`.
+ * @param {Map<Object, string>} [written] Filled with each item's fields as they were written out, by the object they were
+ *     written from, for `contentHash` to take rather than write them out again.
+ * @returns {{updates: import( "#definitions" ).ItemRow[], inserts: import( "#definitions" ).ItemRow[], deletes: import( "#definitions" ).ItemRow[],
+ *     moves: import( "#definitions" ).ItemRow[]}} As for `diffRows`.
+ * @private
+ */
+module.exports.diffKeyed = ( kind, before, stored, content, next, written ) => {
     const after = keyedItems( kind, content );
     next = Math.max( next || 0, stored.reduce( ( highest, row ) => Math.max( highest, row.item_no ), 0 ) + 1 );
     const numbers = new Map( [ ...after.keys() ].map( ( key ) => [ key, before.has( key ) ? before.get( key ).item_no : next++ ] ) );
@@ -120,6 +138,9 @@ module.exports.diffRows = ( kind, stored, content, next ) => {
     for ( const [ key, item ] of after ) {
         const parent = item.parent === null ? null : numbers.get( item.parent );
         const data = JSON.stringify( item.data );
+        if ( written ) {
+            written.set( item.data, data );
+        }
         const row = before.get( key );
         if ( !row ) {
             result.inserts.push( { item_no: numbers.get( key ), kind: item.kind, identity: item.identity, parent_no: parent, position_no: item.position, data: data,

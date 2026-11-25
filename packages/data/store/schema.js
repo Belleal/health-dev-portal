@@ -283,13 +283,28 @@ const STAFF = [
     )`
 ];
 
+const EDITORS_ROUND = [
+    // The studio's changelog screen saves an entry against the revision it was read at, as an item is edited (plan 9b): a
+    // second editor's save, or a refresh after an upload, then finds the entry changed rather than overwriting it unseen.
+    "ALTER TABLE changelog_entries ADD COLUMN revision INTEGER NOT NULL DEFAULT 1",
+    // Who set each value of a setting, and when; the setting itself stays in `settings`, which a change never replaces.
+    `CREATE TABLE setting_changes (
+        id TEXT PRIMARY KEY,
+        setting_key TEXT NOT NULL,
+        value TEXT NOT NULL,
+        changed_by TEXT NOT NULL,
+        changed_at TEXT NOT NULL
+    )`
+];
+
 const MIGRATIONS = Object.freeze( [
     Object.freeze( { id: "0001-initial", statements: Object.freeze( INITIAL ) } ),
     Object.freeze( { id: "0002-editing", statements: Object.freeze( EDITING ) } ),
     Object.freeze( { id: "0003-review", statements: Object.freeze( REVIEW ) } ),
     Object.freeze( { id: "0004-files", statements: Object.freeze( FILES ) } ),
     Object.freeze( { id: "0005-status", statements: Object.freeze( STATUS ) } ),
-    Object.freeze( { id: "0006-staff", statements: Object.freeze( STAFF ) } )
+    Object.freeze( { id: "0006-staff", statements: Object.freeze( STAFF ) } ),
+    Object.freeze( { id: "0007-editors-round", statements: Object.freeze( EDITORS_ROUND ) } )
 ] );
 
 /**
@@ -301,7 +316,7 @@ const MIGRATIONS = Object.freeze( [
  */
 module.exports.TABLES = Object.freeze( [ "specs", "releases", "versions", "version_stages", "items", "approved_items", "anomalies", "changelog_entries",
     "resolutions", "conflicts", "rounds", "round_versions", "comments", "release_events", "edit_log", "files", "fixed_files", "settings", "status_updates",
-    "maintenance_windows", "staff_people", "staff_grants", "staff_grant_changes" ] );
+    "maintenance_windows", "staff_people", "staff_grants", "staff_grant_changes", "setting_changes" ] );
 
 /**
  * The statement that makes a batch fail when its version is frozen (design record §7.7). It inserts into

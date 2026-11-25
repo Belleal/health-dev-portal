@@ -21,7 +21,7 @@
 
 const { describe, it } = require( "node:test" );
 const assert = require( "node:assert/strict" );
-const { compareContents, itemKeys } = require( "@health-dev-portal/spec-model/differences" );
+const { canonical, compareContents, itemKeys, sameValue } = require( "@health-dev-portal/spec-model/differences" );
 
 const text = ( bg ) => ( { bg: bg, en: null } );
 // An R 1..1 String field, in the order of an ElementNode's own fields.
@@ -70,6 +70,23 @@ describe( "itemKeys", () => {
     it( "gives each item its own fields, its parent's key and its place", () => {
         const item = itemKeys( "module", moduleWith( [ field( "contents/a@value" ) ] ) ).get( "element:P001:contents/a@value#1" );
         assert.deepEqual( [ item.kind, item.identity, item.parent, item.position, "children" in item.data ], [ "element", "contents/a@value", "element:P001:contents#1", 0, false ] );
+    } );
+} );
+
+describe( "sameValue", () => {
+
+    // Its answer is defined as canonical's: two values are the same when they write out alike. An array holding only a hole writes out as
+    // "[]", as an empty one does, and the length check answered before the hole was looked at (CodeRabbit on PR 11).
+    it( "gives the answer canonical gives, for arrays of other lengths with holes too", () => {
+        const pairs = [ [ [], new Array( 1 ) ], [ [ [] ], [ new Array( 1 ) ] ], [ { a: [] }, { a: new Array( 1 ) } ], [ [], [ null ] ], [ new Array( 2 ), [] ],
+            [ new Array( 2 ), new Array( 1 ) ], [ [ "a" ], [ "a", "b" ] ], [ [ 1, 2 ], [ 1, 2 ] ] ];
+        for ( const [ a, b ] of pairs ) {
+            const written = canonical( a ) === canonical( b );
+            assert.equal( sameValue( a, b ), written, `${ canonical( a ) } and ${ canonical( b ) }` );
+            assert.equal( sameValue( b, a ), written, `${ canonical( b ) } and ${ canonical( a ) }` );
+        }
+        assert.equal( sameValue( [], new Array( 1 ) ), true, "both write out as []" );
+        assert.equal( sameValue( [], [ null ] ), false, "[null] is not []" );
     } );
 } );
 

@@ -1,0 +1,87 @@
+<!--
+    Releases (editors, readers and approvers, plan 9b): every release a person may see, those returned to them first, then the
+    others, newest first. Each opens the release screen. The fragment's roles gate this HTML; /app/releases checks the role, and
+    which releases the person sees, again itself. Alpine runs in CSP mode, so tiStudioReleases shapes every line; the template reads
+    plain properties and calls its methods. Every value is shown by x-text, never as markup: a summary is staff's free text.
+-->
+<div class="ti-page" x-data="tiStudioReleases">
+
+    <div class="ti-page-head">
+        <div class="ti-page-eyebrow" x-text-label="studio.releases.eyebrow">Releases</div>
+        <h1 class="ti-page-title" x-text-label="studio.releases.title">Releases</h1>
+        <p class="ti-page-subtitle" x-text-label="studio.releases.intro">The releases you may see: those returned to you first, then the others, newest first.</p>
+    </div>
+
+    <template x-if="busy">
+        <div class="ti-empty-state">
+            <div class="ti-empty-state-title" x-text-label="studio.home.loading">Loading…</div>
+        </div>
+    </template>
+
+    <template x-if="hasNone()">
+        <div class="ti-empty-state">
+            <div class="ti-empty-state-title" x-text-label="studio.releases.none">There are no releases you may see.</div>
+        </div>
+    </template>
+
+    <template x-if="hasMine()">
+        <section class="ti-panel" aria-labelledby="ti-releases-mine-title">
+            <h2 id="ti-releases-mine-title" tabindex="-1" x-text-label="studio.releases.mine-title">Returned to you</h2>
+            <table class="ti-table" id="ti-releases-mine">
+                <thead>
+                    <tr>
+                        <th scope="col" x-text-label="studio.releases.col-versions">Versions</th>
+                        <th scope="col" x-text-label="studio.releases.col-status">Status</th>
+                        <th scope="col" x-text-label="studio.releases.col-summary">Summary</th>
+                        <th scope="col" x-text-label="studio.releases.col-round">Last round</th>
+                        <th scope="col"><span x-text-label="studio.releases.col-open">Action</span></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <template x-for="one in mine" x-bind:key="one.id">
+                        <tr>
+                            <th scope="row" x-text="one.versionsText"></th>
+                            <td x-text="one.statusText"></td>
+                            <td x-bind:lang="one.summaryLanguage" x-text="one.summaryText"></td>
+                            <td x-text="one.roundText"></td>
+                            <td>
+                                <button type="button" class="ti-btn sm" x-bind:id="one.openId" x-bind:aria-label="one.openText" @click="open( one.id )" x-text-label="studio.releases.open">Open</button>
+                            </td>
+                        </tr>
+                    </template>
+                </tbody>
+            </table>
+        </section>
+    </template>
+
+    <template x-if="hasOthers()">
+        <section class="ti-panel" aria-labelledby="ti-releases-list-title">
+            <h2 id="ti-releases-list-title" tabindex="-1" x-text-label="studio.releases.list-title">Releases</h2>
+            <table class="ti-table" id="ti-releases-list">
+                <thead>
+                    <tr>
+                        <th scope="col" x-text-label="studio.releases.col-versions">Versions</th>
+                        <th scope="col" x-text-label="studio.releases.col-status">Status</th>
+                        <th scope="col" x-text-label="studio.releases.col-summary">Summary</th>
+                        <th scope="col" x-text-label="studio.releases.col-round">Last round</th>
+                        <th scope="col"><span x-text-label="studio.releases.col-open">Action</span></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <template x-for="one in others" x-bind:key="one.id">
+                        <tr>
+                            <th scope="row" x-text="one.versionsText"></th>
+                            <td x-text="one.statusText"></td>
+                            <td x-bind:lang="one.summaryLanguage" x-text="one.summaryText"></td>
+                            <td x-text="one.roundText"></td>
+                            <td>
+                                <button type="button" class="ti-btn sm" x-bind:id="one.openId" x-bind:aria-label="one.openText" @click="open( one.id )" x-text-label="studio.releases.open">Open</button>
+                            </td>
+                        </tr>
+                    </template>
+                </tbody>
+            </table>
+        </section>
+    </template>
+
+</div>

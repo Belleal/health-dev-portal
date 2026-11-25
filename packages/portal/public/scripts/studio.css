@@ -37,3 +37,20 @@
     --accent-hover: #9c2f1c;
     --accent-ring: rgba(185, 58, 36, 0.22);
 }
+
+/*
+ * A conflict's values side by side (plan 9b, Task 9). Four columns of an item's fields as text do not fit a phone, and the
+ * panel they sit in clips what overflows it (the framework's `.ti-panel { overflow: hidden }`): at 390 px the approved and
+ * the editor's values were cut off, with no way to reach them (measured). The table scrolls inside a region of its own
+ * instead, which a keyboard reaches by its `tabindex`, and a long value with no space in it wraps rather than widening its
+ * column. Each value column keeps a readable width, so that a narrow screen scrolls rather than squeezing a value to a few
+ * letters a line.
+ */
+.ti-development-conflict-values {
+    overflow-x: auto;
+}
+
+.ti-development-conflict-values td {
+    min-width: 10em;
+    overflow-wrap: anywhere;
+}

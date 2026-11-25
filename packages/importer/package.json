@@ -22,6 +22,7 @@
         "./rules": "./importer/rules-importer.js",
         "./set": "./importer/set-importer.js",
         "./stream-reader": "./read/stream-reader.js",
+        "./upload": "./upload/read-upload.js",
         "./xsd": "./importer/xsd-importer.js"
     },
     "imports": {
@@ -29,6 +30,7 @@
         "#cells": "./interpret/cells.js",
         "#change-notes": "./interpret/change-notes.js",
         "#check-content": "./importer/check-content.js",
+        "#code-list-csv": "./upload/code-list-csv.js",
         "#code-list-sheet": "./interpret/code-list-sheet.js",
         "#colours": "./read/colours.js",
         "#condition-import": "./importer/condition-import.js",
@@ -40,6 +42,7 @@
         "#nomenclatures-importer": "./importer/nomenclatures-importer.js",
         "#raw": "./read/raw.js",
         "#raw-cell": "./read/raw-cell.js",
+        "#read-upload": "./upload/read-upload.js",
         "#report": "./report/format.js",
         "#rules-importer": "./importer/rules-importer.js",
         "#rules-sheet": "./interpret/rules-sheet.js",
@@ -47,6 +50,7 @@
         "#set-importer": "./importer/set-importer.js",
         "#side-sheets": "./interpret/side-sheets.js",
         "#stream-reader": "./read/stream-reader.js",
+        "#upload-limits": "./upload/limits.js",
         "#workbook-checks": "./importer/workbook-checks.js",
         "#workbook-reader": "./read/workbook-reader.js",
         "#xsd-importer": "./importer/xsd-importer.js",

@@ -19,11 +19,11 @@ const crypto = require( "node:crypto" );
 const { compareContents, itemKeys } = require( "@health-dev-portal/spec-model/differences" );
 const { STAGE } = require( "@health-dev-portal/spec-model/kinds" );
 const { ConstraintError } = require( "#database" );
-const { EditConflictError, applyEdits, authorOf, recheckVersion } = require( "#editing" );
+const { EditConflictError, applyEditsWith, authorOf, recheckVersion } = require( "#editing" );
 const { decodeContent, encodeContent } = require( "#items" );
 const { diffRows, keyRows, nextAfter } = require( "#item-diff" );
-const { guardStatements, staleStatement } = require( "#schema" );
-const { FrozenVersionError, findVersion, loadItems, loadVersion, rowStatements } = require( "#versions" );
+const { guardStatements, reviewStatement, staleStatement } = require( "#schema" );
+const { FrozenVersionError, UnderReviewError, editLogStatement, findVersion, loadItems, loadVersion, rowStatements } = require( "#versions" );
 
 // The development version edited without pause changes under the carry; past this, the approver's step decides.
 const ATTEMPTS = 3;
@@ -217,8 +217,9 @@ const parsed = ( json ) => json === null ? null : JSON.parse( json );
 const kindOf = async ( db, versionId ) => ( await db.get( "SELECT s.kind FROM versions v JOIN specs s ON s.id = v.spec_id WHERE v.id = ?", [ versionId ] ) ).kind;
 
 /**
- * A version's open conflicts, oldest first, each with the development item's revision now: the one a choice made on
- * what is shown is checked against.
+ * A version's open conflicts, oldest first, each with the development item as it is now, its data, its number and its
+ * revision: the value both choices act on, and the item and revision a choice made on what is shown is checked against.
+ * `current` stays what development held when the change came, which nothing updates after.
  *
  * @method
  * @param {import( "#definitions" ).Database} db
@@ -235,23 +236,57 @@ module.exports.listConflicts = async ( db, versionId ) => {
     // Sorted here, never by SQL: the two databases order text differently (design record §3.2).
     return rows.sort( ( a, b ) => a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : a.item_key < b.item_key ? -1 : a.item_key > b.item_key ? 1 : 0 )
         .map( ( row ) => ( { id: row.id, version: row.version_id, key: row.item_key, base: parsed( row.base_data ), upstream: parsed( row.upstream_data ),
-            current: parsed( row.current_data ), revision: keyed.has( row.item_key ) ? keyed.get( row.item_key ).revision : null } ) );
+            current: parsed( row.current_data ), now: keyed.has( row.item_key ) ? parsed( keyed.get( row.item_key ).data ) : null,
+            item: keyed.has( row.item_key ) ? keyed.get( row.item_key ).item_no : null,
+            revision: keyed.has( row.item_key ) ? keyed.get( row.item_key ).revision : null } ) );
 };
 
-// The edit that makes the development item hold the chosen data, made against the revision the editor saw: against the
-// one at the moment of resolving, an edit made since was overwritten unseen (final review, I6). An item development no
+/**
+ * The development version, and its spec, that a conflict is on: what a caller holding only the conflict's ID must know before it
+ * decides who may settle it (plan 9b, Task 9). One read by the conflict's key, never the version's items.
+ *
+ * @method
+ * @param {import( "#definitions" ).Database} db
+ * @param {string} conflictId
+ * @returns {Promise<{id: string, version: string, spec: string, key: string}|null>} `null` when there is no such conflict, a settled one
+ *     included.
+ * @public
+ */
+module.exports.findConflict = async ( db, conflictId ) => {
+    const row = await db.get( "SELECT c.id, c.version_id, c.item_key, v.spec_id FROM conflicts c JOIN versions v ON v.id = c.version_id WHERE c.id = ?", [ conflictId ] );
+    return row ? { id: row.id, version: row.version_id, spec: row.spec_id, key: row.item_key } : null;
+};
+
+// The item a choice was made on, as `listConflicts` showed it: its number and its revision, or `null` for both where development
+// lacked it. By the revision alone, an item removed and put back under the same key, then edited to that revision, was taken
+// for it, and the approved side written over data the editor never saw (CodeRabbit on PR 11).
+const seenOf = ( choice ) => {
+    if ( !( choice.item === null && choice.revision === null ) && !( Number.isInteger( choice.item ) && Number.isInteger( choice.revision ) ) ) {
+        throw new TypeError( "A choice names the development item it was made on, by its number and revision as listConflicts gave them, or null for both." );
+    }
+    return { item: choice.item, revision: choice.revision };
+};
+
+// The development item under the conflict's key, in the rows `keyed` by key, refused unless it is the one the editor saw, or still none.
+const sameItem = ( conflict, keyed, seen ) => {
+    const row = keyed.get( conflict.item_key );
+    if ( ( row ? row.item_no : null ) !== seen.item || ( row ? row.revision : null ) !== seen.revision ) {
+        throw new EditConflictError( conflict.version_id, row ? row.item_no : seen.item, seen.revision );
+    }
+    return row || null;
+};
+
+// The edit that makes the development item hold the chosen data, made against the item and revision the editor saw: against
+// the one at the moment of resolving, an edit made since was overwritten unseen (final review, I6). An item development no
 // longer has goes back where its base has it.
 const editFor = async ( db, conflict, rows, chosen, seen ) => {
     const keyed = keyRows( conflict.kind, rows );
-    const row = keyed.get( conflict.item_key );
-    if ( ( row ? row.revision : null ) !== seen ) {
-        throw new EditConflictError( conflict.version_id, row ? row.item_no : null, seen );
-    }
+    const row = sameItem( conflict, keyed, seen );
     if ( chosen === null ) {
-        return row ? { op: "remove", item: row.item_no, revision: seen } : null;
+        return row ? { op: "remove", item: row.item_no, revision: seen.revision } : null;
     }
     if ( row ) {
-        return { op: "update", item: row.item_no, revision: seen, data: chosen };
+        return { op: "update", item: row.item_no, revision: seen.revision, data: chosen };
     }
     const base = conflict.base_id ? await loadVersion( db, conflict.base_id ) : null;
     const item = base && base.content ? itemKeys( conflict.kind, base.content ).get( conflict.item_key ) : undefined;
@@ -264,24 +299,59 @@ const editFor = async ( db, conflict, rows, chosen, seen ) => {
     return { op: "insert", kind: item.kind, parent: parentNo, position: Math.min( item.position, siblings ), data: chosen };
 };
 
+// A choice that changes no item: the conflict deleted while it is still open, and the choice logged, behind the lock, the review
+// guard and `held`. Returns the refusal when a guard found the batch stale, else `null`.
+const settle = async ( db, conflict, conflictId, author, kept, held ) => {
+    try {
+        await db.batch( [ ...guardStatements( conflict.version_id ),
+            // The conflict's version may have been submitted since the choice was read: its conflicts are the editor's to settle, not the approver's.
+            reviewStatement( conflict.version_id ),
+            ...held,
+            stillOpenStatement( conflictId ),
+            { sql: "DELETE FROM conflicts WHERE id = ?", params: [ conflictId ] },
+            editLogStatement( conflict.version_id, author, { conflict: conflict.item_key, kept: kept } ) ] );
+        return null;
+    } catch ( error ) {
+        if ( error instanceof ConstraintError && error.constraint === "write_guard" ) {
+            throw new FrozenVersionError( conflict.version_id );
+        }
+        if ( error instanceof ConstraintError && error.constraint === "review_guard" ) {
+            throw new UnderReviewError( conflict.version_id );
+        }
+        if ( error instanceof ConstraintError && error.constraint === "stale_guard" ) {
+            return error;
+        }
+        throw error;
+    }
+};
+
+// Settled meanwhile by another editor, the delete would land on nothing, and the choice's writes on a conflict no one chose.
+const stillOpenStatement = ( conflictId ) => ( { sql: "INSERT INTO write_guards ( reason ) SELECT 'stale' WHERE NOT EXISTS ( SELECT 1 FROM conflicts WHERE id = ? )",
+    params: [ conflictId ] } );
+
 /**
- * Settles a conflict by the editor's choice: the upstream data, development's current data, or a combination the
- * editor wrote. The choice is applied as an edit (`applyEdits`) against the revision the editor saw, so it is checked
- * and its changelog written like any edit, and the conflict goes.
+ * Settles a conflict by the editor's choice: the upstream data, or development's current data. The upstream choice is
+ * applied as an edit (`applyEdits`) against the item and revision the editor saw, so it is checked and its changelog written
+ * like any edit; keeping the current data changes no item, and the edit log records that it was kept, and by whom. The
+ * conflict goes either way, in the same batch as the choice's writes, so that a conflict settled meanwhile leaves
+ * nothing written. Combining the two sides waits for the editing screens (plan 10).
  *
  * @method
  * @param {import( "#definitions" ).Database} db
  * @param {import( "#definitions" ).FileStore} store
  * @param {string} conflictId
- * @param {{choose: string, data?: Object, revision?: number|null, actor: string, now: Date}} choice `choose` is
- *     `upstream`, `current` or `combined`; `data` is the combined item's own fields; `revision` is the one `listConflicts`
- *     showed, `null` for an item development did not have, and is needed for all but `current`; `actor` and `now` say
- *     who chose and when, as for any edit (design record §10.1).
+ * @param {{choose: string, item?: number|null, revision?: number|null, actor: string, now: Date}} choice `choose` is `upstream`
+ *     or `current`; `item` and `revision` are the development item's number and revision as `listConflicts` showed them, `null`
+ *     for both where development did not have it, and are needed for `upstream`; `actor` and `now` say who chose and when, as
+ *     for any edit (design record §10.1).
  * @returns {Promise<void>}
- * @throws {RangeError} When there is no such conflict.
- * @throws {TypeError} For a choice that is none, combined data that is not an object, no revision, or an item with
- *     nowhere to go.
- * @throws {import( "#editing" ).EditConflictError} When the item has changed since the editor saw it; the conflict stays.
+ * @throws {RangeError} When there is no such conflict, or it was settled meanwhile.
+ * @throws {TypeError} For a choice that is none (`combined` included), no item and revision, or an item with nowhere to go.
+ * @throws {import( "#editing" ).EditConflictError} When the item under the conflict's key is no longer the one the editor saw,
+ *     at the revision they saw, or is there now where they saw none; the conflict stays.
+ * @throws {import( "#versions" ).FrozenVersionError} When the version is frozen.
+ * @throws {import( "#versions" ).UnderReviewError} When its release is under review; the conflict stays.
+ * @throws {Error} When other edits changed the version under every one of three attempts.
  * @public
  */
 module.exports.resolveConflict = async ( db, store, conflictId, choice ) => {
@@ -291,32 +361,54 @@ module.exports.resolveConflict = async ( db, store, conflictId, choice ) => {
     if ( !conflict ) {
         throw new RangeError( `There is no conflict ${ conflictId }.` );
     }
-    let chosen;
-    if ( choice.choose === "upstream" ) {
-        chosen = parsed( conflict.upstream_data );
-    } else if ( choice.choose === "combined" ) {
-        if ( !choice.data || typeof choice.data !== "object" || Array.isArray( choice.data ) ) {
-            throw new TypeError( "A combined choice gives the item's own fields as an object." );
-        }
-        chosen = choice.data;
-    } else if ( choice.choose !== "current" ) {
-        throw new TypeError( `"${ choice.choose }" is not a choice: upstream, current and combined are.` );
+    if ( choice.choose === "combined" ) {
+        throw new TypeError( "Combining the two sides of a conflict waits for the editing screens (plan 10): choose upstream or current." );
     }
-    if ( choice.choose !== "current" ) {
-        if ( choice.revision === undefined ) {
-            throw new TypeError( "A choice names the revision of the development item it was made on, as listConflicts gave it." );
+    if ( choice.choose !== "upstream" && choice.choose !== "current" ) {
+        throw new TypeError( `"${ choice.choose }" is not a choice: upstream and current are.` );
+    }
+    if ( choice.choose === "current" ) {
+        const stale = await settle( db, conflict, conflictId, author, "current", [] );
+        if ( stale ) {
+            throw new RangeError( `There is no conflict ${ conflictId }.`, { cause: stale } );
         }
-        const edit = await editFor( db, conflict, await loadItems( db, conflict.version_id ), chosen, choice.revision );
+        return;
+    }
+    const seen = seenOf( choice );
+    const open = async () => {
+        if ( !await db.get( "SELECT id FROM conflicts WHERE id = ?", [ conflictId ] ) ) {
+            throw new RangeError( `There is no conflict ${ conflictId }.` );
+        }
+    };
+    for ( let attempt = 1; attempt <= ATTEMPTS; attempt += 1 ) {
+        if ( attempt > 1 ) {
+            await open();
+        }
+        // The hash and the next number are read before the rows, as an edit reads them: a write landing between makes the batch stale.
+        const version = await db.get( "SELECT content_hash, next_item_no FROM versions WHERE id = ?", [ conflict.version_id ] );
+        const edit = await editFor( db, conflict, await loadItems( db, conflict.version_id ), parsed( conflict.upstream_data ), seen );
         if ( edit ) {
-            await applyEdits( db, store, conflict.version_id, [ edit ], author );
+            // The edit and the conflict's delete in one batch, its log row recording who chose. In two, another editor keeping their side
+            // between them let the edit land and only the delete fail: the item held the approved side under a log row saying the other was
+            // kept (Task 9's review, I2). A guard refused is tried again, and the check then names a conflict settled meanwhile. The item is
+            // checked again on the rows each attempt reads, which its stale guard holds to the batch: an item put back where the editor saw
+            // none was otherwise inserted a second time under its key by the retry (CodeRabbit on PR 11).
+            await applyEditsWith( db, store, conflict.version_id, [ edit ], author, {
+                check: open,
+                verify: ( stored ) => {
+                    sameItem( conflict, keyRows( conflict.kind, stored ), seen );
+                },
+                guards: [ stillOpenStatement( conflictId ) ],
+                statements: [ { sql: "DELETE FROM conflicts WHERE id = ?", params: [ conflictId ] } ]
+            } );
+            return;
+        }
+        // Otherwise upstream removed an item development has since removed too: no edit to log, so the choice is logged with the delete. That
+        // it is still removed is held by the stale guard on what was read: put back meanwhile, the item stayed under a log row saying the
+        // removal was kept (CodeRabbit on PR 11). A stale batch is read again, and the check then names what changed.
+        if ( !await settle( db, conflict, conflictId, author, "upstream", [ staleStatement( conflict.version_id, version.content_hash, version.next_item_no ) ] ) ) {
+            return;
         }
     }
-    try {
-        await db.batch( [ ...guardStatements( conflict.version_id ), { sql: "DELETE FROM conflicts WHERE id = ?", params: [ conflictId ] } ] );
-    } catch ( error ) {
-        if ( error instanceof ConstraintError && error.constraint === "write_guard" ) {
-            throw new FrozenVersionError( conflict.version_id );
-        }
-        throw error;
-    }
+    throw new Error( `The development version of conflict ${ conflictId } changed while it was settled, ${ ATTEMPTS } times over.` );
 };

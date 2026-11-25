@@ -75,3 +75,15 @@ module.exports.changeGrants = async ( db, session, params ) => {
         throw refusalOf( error );
     }
 };
+
+/**
+ * Every person the studio knows, by key, with their display name: the one lookup the screens that show who did something
+ * use, so none of them prints a key where a name exists.
+ *
+ * @method
+ * @param {Object} db The portal's database.
+ * @returns {Promise<Map<string, string>>} Person key to display name. An actor with no row here, such as one written
+ *     before the person signed in, is absent: the caller shows what was stored.
+ * @public
+ */
+module.exports.namesOf = async ( db ) => new Map( ( await listPeople( db ) ).map( ( one ) => [ one.key, one.name ] ) );

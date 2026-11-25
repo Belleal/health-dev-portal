@@ -664,6 +664,35 @@ Five pure stages, each tested on its own:
      look-alike in a key, code or compared value; a word mixing scripts; an unknown fill; an unresolved condition path;
      a free-text effect).
 
+As built for an upload in the studio, where a blocking anomaly is found decides what it does *(plan 9b)*:
+- **Found while reading: the upload is refused, and nothing is written.** These are the anomalies the content check
+  cannot find again once the content is stored, because the row is gone, misplaced or never read, or its value is
+  stored as none, so writing the version would hide the defect along with it. The importer's upload code lists them
+  (`READING_BLOCKERS`):
+  - `missing-sheet`, `missing-header-row`, `missing-column`, `untitled-column`, `ambiguous-sheet`,
+    `message-without-sheet`;
+  - `depth-jump`, `attribute-without-field`, `missing-name`, `invalid-requirement`, `invalid-cardinality`;
+  - `malformed-message-code`, `malformed-rule-id`;
+  - `duplicate-message`, `duplicate-condition`, `duplicate-rule`, `duplicate-key`, whose second row the reader drops.
+
+  The refusal carries the anomalies, and the Upload screen lists them as what to mend. The list is wider than plan
+  9b's first one, which named a missing sheet, header or column, a structure that cannot be built and a repeated key:
+  it holds every type that leaves the read content unusable.
+- **Found by the content check: saved with the version**, where it stops the version being submitted (§5.4, §7.4), as
+  for an edit in the portal.
+- **Blocked until the check lands** *(plan 9b's final review)*. An upload writes
+  its content in one batch and the check's anomalies in the next. `hdp-migrate` writes a development version and its
+  anomalies in one `storeVersion` call, so a workbook has no gap between them. Its content goes in with one blocking anomaly of the
+  data layer's own, `unchecked-content`, which the check replaces; the studio names it in the screen's language. A
+  submission or a round also refuses, in its own batch and under the version's lock, while any version of the round has
+  a blocking anomaly, and an upload's check refuses a version that went under review meanwhile. Without them, a
+  submission between the two batches found no anomaly at all, and one whose batch came after the check passed the stale
+  guard, which a check that folds nothing back leaves as it was: either way the version went under review with a
+  blocking anomaly. The public site never shows it: the public pages read no anomaly, and it is replaced before the
+  version can leave development. A carried change's check (§7.8) still lands on a version under review.
+- **The Change Notes sheet is not read on upload**: the changelog is the portal's (§7.5), and a development version has
+  no number. So its findings never block an upload.
+
 ### 5.4 Status, history and re-import
 
 - The **tab colour** sets the lifecycle: green and yellow → `active`, orange → `in-development`, red → `withdrawn`
@@ -675,7 +704,8 @@ Five pure stages, each tested on its own:
   content, and its changelog follows as if the content had been edited (§7.5, §7.11).
 - The same checks run on every edit made in the portal, and their anomalies are listed with the version as they are for
   an imported row. A version with a blocking anomaly can be saved, so an editor can work through an unfinished state,
-  but it cannot be submitted for review (§7.4) *(design call)*.
+  but it cannot be submitted for review (§7.4) *(design call)*. An upload is such an edit for every blocking anomaly
+  the content check finds; one found while reading refuses the upload instead (§5.3, as built in plan 9b).
 
 ### 5.5 Acceptance: the round trip
 
@@ -766,6 +796,25 @@ Measured on 2026-11-03:
 - Until the editing screens exist, a staff page that loads a workbook into a development version: the same stages, the
   report, then a write on confirmation (§7.11).
 - For good, loading one code list from a file into its development version (§7.11).
+
+As built (plan 9b), both are the studio's Upload screen, `/app/upload`:
+- **Check, then confirm** (Boris, 2026-11-20). The first request reads and checks the file and writes nothing; the
+  screen shows its anomalies and how many items it adds, changes and removes. Load sends the same file again with
+  `?step=load`, and only that request writes. The browser keeps the file between the two, so the server holds nothing.
+- **The portal's own route** (Boris, 2026-11-20): `POST /app/upload/:spec?step=check|load`. The framework reads every
+  service's body as JSON under a fixed 1 MiB limit before any route runs, and has no file upload, while CL011's CSV
+  alone is 24 MB. A body sent as `application/octet-stream` is left unread by the framework's parsers, and reaches the
+  route past the session, the origin and CSRF checks, the protection and the role refresh (measured). The route reads
+  it itself, under the byte limit (§10.1). A framework facility for this is CA-598. Until it exists, the route is the
+  cost: the portal carries its own body reading, its drain past the limit, its gate, its `no-store` and its client.
+  - **The file's name** comes in `X-Upload-Name`, percent-encoded: `fetch` refuses a header value outside ISO-8859-1,
+    and a Bulgarian name is Cyrillic (measured in Node and in Chromium). A name that cannot be decoded, is empty, is
+    longer than 255 characters, or holds a control character or a path separator is refused before anything is read.
+  - **The cheapest refusal first,** and the file read last of all: who sends it (an editor of this spec), the step, the
+    name, the body's type, the spec (one that is none, or the nomenclatures), the stated length, then the gate. A file
+    refused for any of them is never read.
+- **The importer reads it in a worker thread,** under the limits of §10.1, and the data layer then checks it against
+  the development version, or loads it into that version (§7.11).
 
 ### 5.7 Measured: exceljs
 
@@ -1257,6 +1306,16 @@ The portal writes the changelog as the editor works; the editor corrects it on s
   emptied unseen. An entry an editor wrote or edited whose difference has since gone is flagged for them, not deleted
   *(design call)*.
 
+As built (plan 9b), corrections carry a revision and an actor, as an edit does (§7.4):
+- **Each entry has a revision,** raised by every write to it: a correction, and the refresh after an edit or an upload.
+- **A save is all or nothing** *(plan 9b)*. The Development screen sends every correction at once, each with the
+  revision of the entry it was made on. One made on an entry that has changed since is refused (409), and the answer
+  carries the entry as it is now, or says it is gone when a refresh deleted it. Nothing of the save is written then. An
+  upload between the read and the save makes the save stale in the same way.
+- **Who corrected it is recorded.** Each save is a row of the version's edit log, with its actor.
+- **An editor may add an entry,** in the same save as the other corrections.
+- **Every reader of the version sees each entry's category,** and only an editor of its spec changes it.
+
 ### 7.6 Notice period, production and expiry
 
 1. **Testing.** Promoting a release to testing announces it with its notice and integration period and the planned
@@ -1299,7 +1358,9 @@ portal applies the same difference to the spec's development version, if there i
 - Where the development version has not changed that identity since its base, the change is applied, and since its base
   now holds it, it adds nothing to the development changelog.
 - Where the development version has changed it too, the change is a **conflict**, which its editor resolves by choosing
-  one side or combining them *(design call)*. A version with an unresolved conflict cannot be submitted.
+  one side or combining them *(design call)*. A version with an unresolved conflict cannot be submitted. As built, only
+  keeping the approved side or keeping their own is offered, and "combined" waits for plan 10's editing screens; until
+  then an editor combines by uploading a workbook that holds the combined value and keeping their own *(plan 9b)*.
 - The development version's base becomes the version in implementation, with the change.
 
 ### 7.9 Generated files
@@ -1351,6 +1412,41 @@ portal applies the same difference to the spec's development version, if there i
   2026-11-03). The differences become edits, and the changelog follows. This is how the drug agency can apply a
   register update in one step. The file is CSV, or a workbook with one sheet in the template's layout (§4.6) *(design
   call)*.
+
+As built (plan 9b), both routes are the studio's Upload screen, checked and then loaded (§5.6):
+- **An upload names an existing spec of the right kind** *(plan 9b)*. A spec that is none is refused: the loader no
+  longer creates one. The nomenclatures spec is never offered or accepted, since the whole workbook is a migration input
+  only. A code list's sheet must carry the chosen spec's ID. A module's workbook names no spec (all ten public ones
+  were measured), so it loads into whichever module spec is chosen, and the screen names that spec before Load.
+- **A code list's CSV is the portal's own download layout** (Boris, 2026-11-20): UTF-8 with a BOM, CRLF line endings,
+  and the header `key, description_bg, description_en, display_bg, display_en, <the list's columns>, since,
+  valid_until`. A list downloaded and uploaded unchanged changes nothing. The columns are matched to the development
+  version's by title and keep their places, and a column new to the list goes after its last one. The CSV carries no
+  list ID.
+- **What a single-list file cannot carry is kept** *(plan 9b)*. A code list's own fields stay as the development
+  version holds them: its status, whether it is dynamic, its visibility, its remark and its English name, and from a
+  CSV also its Bulgarian name and its notes. The file brings the entries and the columns.
+- **The Change Notes sheet is not read** *(plan 9b)*: the changelog is the portal's, written from what the file changes
+  (§7.5). Reading a workbook's Change Notes into the changelog is not done.
+- **A load is recorded** in the version's edit log as `{ upload: { name, size, sha256 } }`, with its actor. A version
+  under review is not loaded over.
+- **A large list loads without holding the server.** Measured on CL011, 39,005 entries:
+  - Most of the CPU work came from reading the whole version five times and decoding it six, a comparison making 118
+    calls per item, and a content hash built through a 50 MB JSON string. Plan 9b removed each, with results identical
+    to the old code's.
+  - The SQLite driver lets the event loop turn before each call, as a PostgreSQL round trip does, and keeps statement
+    journals in memory. That touches local development and the tests only: no deployment runs SQLite (§10.4).
+  - On PostgreSQL a load's changed rows go eleven to a statement, as upserts, and the changelog's new entries five to a
+    statement, their positions worked out inside the statement under the version's lock.
+
+  | Measured locally on PostgreSQL | Before | After |
+  |---|---|---|
+  | A CL011 load into a development version | 50 to 58 s | 9.3 to 9.7 s |
+  | A load that changes every entry | 57 to 59 s | 25.5 to 25.9 s |
+
+  Accepted for now (Boris, 2026-11-20): saving one entry of CL011 takes about 1 s, and getting under 0.5 s is HEL-52;
+  and a load has no worker thread of its own. Not done: further reductions of PostgreSQL's writes (HEL-53), and D1's
+  limits, which are unchecked (HEL-54).
 
 ### 7.12 Dates
 
@@ -1525,9 +1621,69 @@ each; the rest is labelled example data.
     request is made.
   - **No sign-in method, no studio.** The studio is not served, and the public pages are unchanged (staff-area design
     §3).
+
+  As built (plan 9b), the editor's round:
+  - **Who reads.** A reader, an approver and an editor read development versions, their conflicts and releases. A
+    studio admin with no other role reads none of them.
+  - **Who acts, by spec** *(plan 9b)*. An action on a spec needs that spec to be the editor's: an upload, a changelog
+    correction, a conflict's choice. An action on a release needs every spec in it to be the editor's: a submission, a
+    resubmission, a withdrawal. A limited editor sees their own specs' development versions, the releases whose every
+    spec is theirs, and a release they submitted even once a withdrawal has emptied it, never one that holds another
+    person's spec.
+  - **The table grows.** The test that pins every view and service against every role now holds every view, screen
+    and service of the editor's round, and the upload route in both its steps, against every role, the editor limited
+    to CL009 once on their own spec and once on another's. Every refused cell leaves the data as it found it.
+  - **Refusals are label keys** (`studio.refused.*`), never an English sentence or a 500. An unknown `TypeError` stays a
+    500, so a bug is never shown as a refusal a person could mend. A body that is not the documented shape is refused
+    (422) before the data layer sees it. A whole number is bounded to PostgreSQL's `int4`, and a text holding U+0000,
+    which PostgreSQL's text cannot hold, is refused: each was a 500 on PostgreSQL alone (SQLSTATE 22003 and 22021). That
+    holds for a request's body; a file's own text is the importer's to refuse (below, "The read").
 - **Uploads are hostile input**, even from staff: size and decompression limits (an `.xlsx` is a zip), a parse
   timeout, formulas never evaluated. XSDs parsed with external entities disabled (XXE). A code-list file (§7.11) is an
   upload like any other.
+
+  As built (plan 9b), each limit measured on the largest real files (staff-area design §10, where the table gives each
+  one's arithmetic):
+
+  | Limit | Value | Enforced |
+  |---|---|---|
+  | `maxBytes` | 36,700,160 B (35 MiB) | by the route, from the stated length or counting the body as it comes; the screen refuses a larger file before sending it |
+  | `maxInflatedBytes` | 93,695,718 B (89.4 MiB) | by the importer, counting what each part of an `.xlsx` inflates to, never what it declares |
+  | `timeoutMs` | 40,330 ms | by the importer, which stops its worker |
+  | `maxMemoryMb` | 362 MB | by the worker's `resourceLimits` |
+  | `concurrent` | 2 | by the route's gate |
+  | `MAX_KEY_BYTES` | 1,024 B (UTF-8) | by the importer, on each item's key as the model writes it; fixed, not configured |
+
+  - **Where they are set.** They are the service configuration's `upload` block, not the environment's: core's
+    start-instance reads that configuration from the file `TI_INSTANCE_CONFIG` names. Each is checked as the server is
+    made, so a mistyped one stops the start (measured).
+  - **Past `maxBytes`** the route goes on reading the body and drops it, then answers 413. Measured with fetch,
+    node:http and Chromium: with the socket closed or destroyed, each saw a reset instead, and with the stream paused,
+    Chromium waited for the server's 180 s timeout.
+  - **The gate.** At most `concurrent` uploads are read, checked and loaded at once: each holds its file, and its
+    worker may use `maxMemoryMb`, in the process that serves the public site. The next is refused at once (503), its
+    body drained so that the client receives the answer. There is no queue, since a queue would hold its bodies in
+    memory. A place is given back however the upload ends, a request its client abandoned included, and the body is let
+    go once it is read, before the load.
+  - **The read.** The importer reads in a worker thread. A CSV is decoded as UTF-8 that fails on the first bad byte, so
+    one exported in Windows-1251 is refused rather than written as mojibake, and is parsed to RFC 4180. An XML part that
+    declares a DOCTYPE is refused, so no external entity is ever resolved; a part is scanned when its name holds `.xml`,
+    `.rels` or `.vml` anywhere, as exceljs matches a part to parse it, so `sheet9.xml.x` is scanned too. Formulas are
+    never evaluated: their cached values are read.
+  - **Text no column can store** is refused as `format`, at Check as at Load, before anything is written *(plan 9b's
+    final review)*. The decoder takes byte 0x00 as text, and exceljs decodes a workbook's `_x0000_` into U+0000, which a
+    load then met as a 500 on PostgreSQL alone (SQLSTATE 22021) after a check that passed. So U+0000 anywhere in a CSV's
+    text, or in what a workbook reads as, is refused.
+  - **An item's key** is in two PostgreSQL indexes, `items_identity` and `changelog_difference`, and PostgreSQL refuses an
+    index row over 2,704 bytes (SQLSTATE 54000). Measured on 2026-11-22 through `loadUpload` in a scratch schema, with
+    incompressible text: an entry key of 2,638 ASCII bytes loaded, one of 2,639 failed `changelog_difference` ("index row
+    size 2712 exceeds btree version 4 maximum 2704"), each at three fresh tries, and a column's title failed at 2,640. A
+    key longer than `MAX_KEY_BYTES` (1,024 bytes of UTF-8, as the model writes it: `entry:<key>#1`, `column:<title>`,
+    `element:<code>:<identity>#n`, or `element:<parent key>@<position>` for an element without an identity) is refused as
+    `format`. That bound is on item keys. A derived binding's identity (`message element condition`, in `item-diff.js`) is
+    longer than any key: at most about 2,029 bytes, an element key's code and identity plus a condition ID, which is
+    nearer 75 % than 40 % of the 2,704-byte row, and still under it. The longest key of the published workbooks is 112 bytes, an
+    element of e-Examination 1.3.10.
 - NIS2 and the pre-launch penetration test: security events logged; Dependabot and CodeQL; secrets only in the
   deployment's secret store.
 

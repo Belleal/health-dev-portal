@@ -24,6 +24,7 @@
                        x-bind:checked="selfApproval" @change="setSelfApproval( $event.target.checked )"/>
                 <label for="ti-settings-self-approval" x-text-label="studio.settings.self-approval">An approver may approve a round they submitted themselves</label>
                 <p id="ti-settings-self-approval-hint" x-text-label="studio.settings.self-approval-hint">Turn it off once the team has at least two people: every round is then approved by someone else.</p>
+                <p class="ti-settings-last-change" x-text="lastChangeText"></p>
             </div>
             <div>
                 <button type="button" class="ti-btn primary" x-bind:disabled="isSaving()" @click="save()" x-text-label="studio.settings.save">Save</button>

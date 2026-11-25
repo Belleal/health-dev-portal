@@ -45,7 +45,8 @@ const STAFF_PAGES = [
     "/app", "/app/enter", "/app/config", "/app/dashboard", "/APP/profile",
     "/me", "/login/local", "/csrf-token", "/language/bg", "/admin/config/editors"
 ];
-const STAFF_POSTS = [ "/app/feedback", "/login/local", "/logout" ];
+// The upload route (plan 9b) is the portal's own, not the framework's, and answers as none all the same.
+const STAFF_POSTS = [ "/app/feedback", "/login/local", "/logout", "/app/upload/CL009?step=check", "/APP/upload/CL009?step=load" ];
 
 // A session left in the store from before the last method was removed, holding its CSRF token: the one way a POST passes
 // the framework's CSRF check, which runs before any route, while nobody can sign in. Written where the framework's
@@ -127,10 +128,30 @@ describe( "The studio with no sign-in method", { skip: !SEEDED && "build the see
     // address that is none answers the framework's JSON 404, code 4001 (review of task 6a, measured).
     it( "with no sign-in method, any other method at a studio address answers as at an address that is none", async () => {
         // The CSRF check never applies to OPTIONS, so it reaches the routes with no session.
-        await answersAsNone( "OPTIONS", {}, [ "/studio/", "/app/feedback", "/logout" ], [ 404, 4001 ] );
+        await answersAsNone( "OPTIONS", {}, [ "/studio/", "/app/feedback", "/logout", "/app/upload/CL009?step=check" ], [ 404, 4001 ] );
         // A session left in the store passes the CSRF check with its token; its cookie is renewed at either address.
         const session = await leftoverSession();
         await answersAsNone( "POST", { cookie: session.cookie, "x-xsrf-token": session.token }, STAFF_POSTS, [ 404, 4001 ] );
+    } );
+
+    // The upload route reads its body itself (plan 9b): sent with a file, it still answers before reading a byte of it.
+    it( "with sign-in off, the upload route answers as an address that is none", async () => {
+        const session = await leftoverSession();
+        const init = () => ( { method: "POST", headers: { accept: "application/json", cookie: session.cookie, "x-xsrf-token": session.token, "content-type": "application/octet-stream",
+            "x-upload-name": "CL009.csv" }, body: Buffer.alloc( 2 * 1024 * 1024, 0x61 ) } );
+        const none = await answerOf( await ask( "/bg/nope", init() ) );
+        assert.deepEqual( [ none[ 0 ], none[ 5 ] ], [ 404, 4001 ] );
+        // The same answer alone would hold for a route that read the whole file first, so the route's reader is watched too: it is never
+        // called (CodeRabbit on PR 11). The route calls it through the module's exports, which is what is watched.
+        const read = mock.method( require( "#studio/upload" ), "readBody" );
+        try {
+            for ( const path of [ "/app/upload/CL009?step=check", "/app/upload/CL009?step=load", "/app/upload/nomenclatures?step=load" ] ) {
+                assert.deepEqual( await answerOf( await ask( path, init() ) ), none, path );
+            }
+            assert.equal( read.mock.callCount(), 0, "no file was read" );
+        } finally {
+            read.mock.restore();
+        }
     } );
 
     it( "with no sign-in method, a POST or PUT with no session is refused as at an address that is none", async () => {

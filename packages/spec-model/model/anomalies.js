@@ -85,6 +85,8 @@ module.exports.ANOMALY_TYPES = Object.freeze( {
     "duplicate-condition": { level: BLOCKING, text: "Condition {id} is defined twice (rows {firstRow} and {row}); the first is kept." },
     // Code lists and the index
     "duplicate-key": { level: BLOCKING, text: "Key {key} appears twice (rows {firstRow} and {row})." },
+    // A code list's CSV places a value by its header alone; one beyond the header's titles would otherwise be dropped.
+    "untitled-column": { level: BLOCKING, text: "Column {column} holds values (from row {row}) but has no title, so they cannot be read." },
     "skipped-rows": { level: WARNING, text: "{count} row(s) have no usable key — blank, a placeholder such as \"...\", or text with spaces — and are not imported: rows {rows}." },
     "non-canonical-version": { level: WARNING, text: "\"{value}\" is read as version {version}; the template writes \"v1.2.3\"." },
     "date-instead-of-version": { level: WARNING, text: "\"{value}\" is a date; this column holds a version such as v1.5.28." },
@@ -119,7 +121,12 @@ module.exports.ANOMALY_TYPES = Object.freeze( {
     "unknown-list-column": { level: WARNING, text: "Condition {id}: {list} has no column \"{column}\"." },
     // Blueprints (design record §4.4)
     "blueprint-name-differs": { level: WARNING, text: "{identity} in {message} is named \"{name}\", which is {named}, but its {by} makes it {bound}." },
-    "blueprint-field-differs": { level: WARNING, text: "{field} of {blueprint} differs between messages: {variants}." }
+    "blueprint-field-differs": { level: WARNING, text: "{field} of {blueprint} differs between messages: {variants}." },
+    // The data layer's own, never the importer's: what an upload or a workbook writes is checked in a batch after its content,
+    // and a submission between the two found no anomaly at all (plan 9b's final review, I1). It stands in the content's own
+    // batch until the check replaces it, and blocks like any other meanwhile. A version keeps it only while it is in
+    // development, which the public site never shows.
+    "unchecked-content": { level: BLOCKING, text: "The content was loaded and its check has not been written yet; the version cannot be submitted until it has." }
 } );
 
 /**

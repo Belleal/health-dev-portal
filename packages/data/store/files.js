@@ -149,17 +149,50 @@ module.exports.readSetting = async ( db, key ) => {
 };
 
 /**
- * Writes a setting, replacing its value.
+ * Writes a setting, replacing its value. Given who sets it, the change is recorded with it, in the same batch, so there
+ * is never a value no one is recorded as having set. Without, it writes as it always did: the catalogue is written during
+ * migration, by no one.
  *
  * @method
  * @param {import( "#definitions" ).Database} db
  * @param {string} key
  * @param {string} value
+ * @param {{by: string, at?: Date}} [change] Who sets it, and when (now, by default).
  * @returns {Promise<void>}
+ * @throws {TypeError} For a change that names no one, or a time that is none.
  * @public
  */
-module.exports.writeSetting = async ( db, key, value ) => {
-    await db.run( "INSERT INTO settings ( key, value ) VALUES ( ?, ? ) ON CONFLICT ( key ) DO UPDATE SET value = excluded.value", [ key, value ] );
+module.exports.writeSetting = async ( db, key, value, change ) => {
+    const write = { sql: "INSERT INTO settings ( key, value ) VALUES ( ?, ? ) ON CONFLICT ( key ) DO UPDATE SET value = excluded.value", params: [ key, value ] };
+    if ( change === undefined ) {
+        await db.run( write.sql, write.params );
+        return;
+    }
+    if ( !change || typeof change.by !== "string" || !change.by ) {
+        throw new TypeError( "A recorded change names who makes it: { by, at? }." );
+    }
+    const at = change.at === undefined ? new Date() : change.at;
+    if ( !( at instanceof Date ) || Number.isNaN( at.getTime() ) ) {
+        throw new TypeError( "A recorded change's time is a Date." );
+    }
+    await db.batch( [ write, { sql: "INSERT INTO setting_changes ( id, setting_key, value, changed_by, changed_at ) VALUES ( ?, ?, ?, ?, ? )",
+        params: [ crypto.randomUUID(), key, value, change.by, at.toISOString() ] } ] );
+};
+
+/**
+ * The changes recorded for a setting, newest first: the values it has been given, by whom, and when.
+ *
+ * @method
+ * @param {import( "#definitions" ).Database} db
+ * @param {{key: string, limit?: number}} query `limit` is 20 by default.
+ * @returns {Promise<Array<{value: string, by: string, at: string}>>} `at` is ISO time.
+ * @public
+ */
+module.exports.settingChanges = async ( db, { key, limit = 20 } ) => {
+    const rows = await db.all( "SELECT id, value, changed_by, changed_at FROM setting_changes WHERE setting_key = ?", [ key ] );
+    // Sorted here, never by SQL: the two databases order text differently (design record §3.2). The ID breaks a tie.
+    return rows.sort( ( a, b ) => a.changed_at < b.changed_at ? 1 : a.changed_at > b.changed_at ? -1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0 )
+        .slice( 0, limit ).map( ( row ) => ( { value: row.value, by: row.changed_by, at: row.changed_at } ) );
 };
 
 /**

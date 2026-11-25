@@ -99,10 +99,12 @@ let address = null;
  *
  * @method
  * @param {Object<string, string|undefined>} [environment]
+ * @param {Object} [serviceConfig] The service configuration the portal is constructed with, such as smaller `upload`
+ *     limits; none by default, as start-instance passes none without a configuration file.
  * @returns {import( "#portal-server" )}
  * @public
  */
-module.exports.createPortal = ( environment = {} ) => {
+module.exports.createPortal = ( environment = {}, serviceConfig = {} ) => {
     for ( const [ name, value ] of Object.entries( environment ) ) {
         if ( value === undefined ) {
             delete process.env[ name ];
@@ -114,7 +116,7 @@ module.exports.createPortal = ( environment = {} ) => {
         cache = installMemoryCache();
     }
     const PortalServer = require( "#portal-server" );
-    return new PortalServer( "portal-test", {} );
+    return new PortalServer( "portal-test", serviceConfig );
 };
 
 /**
@@ -127,12 +129,13 @@ module.exports.createPortal = ( environment = {} ) => {
  * @param {Object<string, string|undefined>} [options.environment] Anything else to set or remove before the portal is
  *     constructed, as `createPortal` takes it: `{ TI_WEB_AUTH_METHODS: "" }` starts it with no sign-in method. The
  *     framework reads its `TI_WEB_*` settings as the server is constructed, not as it starts (measured).
+ * @param {Object} [options.serviceConfig] The service configuration, as `createPortal` takes it.
  * @returns {Promise<{url: string, database: string, files: string, stop: function(): Promise<void>}>} `database` is the
  *     copy's SQLite file and `files` its file store, for a test that moves a spec on through the data layer, as staff
  *     would; `stop` stops the server and removes the copy.
  * @public
  */
-module.exports.startPortal = async ( { contentDirectory, environment = {} } = {} ) => {
+module.exports.startPortal = async ( { contentDirectory, environment = {}, serviceConfig = {} } = {} ) => {
     const directory = fs.mkdtempSync( path.join( os.tmpdir(), "hdp-portal-" ) );
     const database = path.join( directory, "seed.sqlite" );
     const files = path.join( directory, "files" );
@@ -143,7 +146,7 @@ module.exports.startPortal = async ( { contentDirectory, environment = {} } = {}
         fs.copyFileSync( SEED_DATABASE, database );
         fs.cpSync( SEED_FILES, files, { recursive: true } );
         // An undefined value is deleted from the environment, so a file that names no folder gets the repository's own.
-        server = module.exports.createPortal( { ...environment, HDP_DATABASE_URL: `sqlite:${ database }`, HDP_FILES_DIR: files, HDP_CONTENT_DIR: contentDirectory } );
+        server = module.exports.createPortal( { ...environment, HDP_DATABASE_URL: `sqlite:${ database }`, HDP_FILES_DIR: files, HDP_CONTENT_DIR: contentDirectory }, serviceConfig );
         await server.start();
     } catch ( error ) {
         // A stop after a refused start may fail too; the start's error is the one worth reporting.

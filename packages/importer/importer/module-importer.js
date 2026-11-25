@@ -33,6 +33,23 @@ const SHEETS = Object.freeze( {
     dictionary: "Dictionary"
 } );
 
+/**
+ * The sheet that makes a workbook a module's: its messages' index.
+ *
+ * @type {string}
+ * @public
+ */
+module.exports.MESSAGES_SHEET = SHEETS.messages;
+
+/**
+ * The sheet a module's workbook, and the rules', keep their change notes in. An upload does not read it: the changelog
+ * is the portal's (plan 9b).
+ *
+ * @type {string}
+ * @public
+ */
+module.exports.CHANGE_NOTES_SHEET = SHEETS.changeNotes;
+
 const MESSAGE_SHEET = /^[A-Z]\d{3}$/;
 
 /**

@@ -28,7 +28,7 @@ const { SEEDED, get, startPortal } = require( "./support/server" );
 const { grant, signIn } = require( "./support/staff" );
 const { formatSofia } = require( "#studio/sofia-time" );
 const { openDatabase } = require( "@health-dev-portal/data/database" );
-const { readSetting } = require( "@health-dev-portal/data/files" );
+const { readSetting, settingChanges } = require( "@health-dev-portal/data/files" );
 const { TWO_PEOPLE } = require( "@health-dev-portal/data/review" );
 const { EVERY_SPEC, ROLE } = require( "@health-dev-portal/data/staff" );
 
@@ -77,13 +77,49 @@ describe( "Settings and Environment status", { skip: !SEEDED && "build the seed 
 
     it( "an admin switches self-approval off and on", async () => {
         const session = await signIn( portal.url, "admin" );
-        assert.deepEqual( await dataOf( "settings", session ), { selfApproval: true }, "the default, while the team is small" );
+        assert.deepEqual( await dataOf( "settings", session ), { selfApproval: true, lastChange: null }, "the default, while the team is small, and nobody has changed it" );
         assert.equal( ( await call( "settings-save", session, { selfApproval: false } ) ).status, 200 );
         assert.equal( await withDatabase( ( db ) => readSetting( db, TWO_PEOPLE ) ), "on" );
-        assert.deepEqual( await dataOf( "settings", session ), { selfApproval: false } );
+        assert.equal( ( await dataOf( "settings", session ) ).selfApproval, false );
         assert.equal( ( await call( "settings-save", session, { selfApproval: true } ) ).status, 200 );
         assert.equal( await withDatabase( ( db ) => readSetting( db, TWO_PEOPLE ) ), "off" );
-        assert.deepEqual( await dataOf( "settings", session ), { selfApproval: true } );
+        assert.equal( ( await dataOf( "settings", session ) ).selfApproval, true );
+    } );
+
+    it( "an admin's save is recorded with who made it and when", async () => {
+        const session = await signIn( portal.url, "admin" );
+        const changes = () => withDatabase( ( db ) => settingChanges( db, { key: TWO_PEOPLE } ) );
+        const count = ( await changes() ).length;
+        assert.equal( ( await call( "settings-save", session, { selfApproval: false } ) ).status, 200 );
+        const [ latest ] = await changes();
+        assert.equal( ( await changes() ).length, count + 1 );
+        assert.equal( latest.by, "local:admin" );
+        assert.equal( latest.value, "on" );
+        assert.ok( Math.abs( Date.now() - new Date( latest.at ).getTime() ) < 60000, "stamped now" );
+        await call( "settings-save", session, { selfApproval: true } );
+    } );
+
+    it( "the Settings screen shows the last change", async () => {
+        const session = await signIn( portal.url, "admin" );
+        await call( "settings-save", session, { selfApproval: false } );
+        const [ latest ] = await withDatabase( ( db ) => settingChanges( db, { key: TWO_PEOPLE } ) );
+        const bg = ( await dataOf( "settings", session ) ).lastChange;
+        assert.equal( bg.name, "Test Admin" );
+        assert.equal( bg.atText, formatSofia( new Date( latest.at ), "bg", { time: true } ) );
+        const chosen = await fetch( `${ portal.url }/language/en`, { redirect: "manual", headers: { cookie: session.cookie } } );
+        const cookie = [ session.cookie, ...chosen.headers.getSetCookie().map( ( line ) => line.split( ";" )[ 0 ] ) ].join( "; " );
+        const en = ( await dataOf( "settings", { ...session, cookie: cookie } ) ).lastChange;
+        assert.equal( en.atText, formatSofia( new Date( latest.at ), "en", { time: true } ) );
+        await call( "settings-save", session, { selfApproval: true } );
+    } );
+
+    it( "a refused save records nothing", async () => {
+        const session = await signIn( portal.url, "admin" );
+        const before = await withDatabase( ( db ) => settingChanges( db, { key: TWO_PEOPLE } ) );
+        await call( "settings-save", session, { selfApproval: "false" } );
+        const editor = await signIn( portal.url, "editor" );
+        assert.equal( ( await call( "settings-save", editor, { selfApproval: false } ) ).status, 403 );
+        assert.deepEqual( await withDatabase( ( db ) => settingChanges( db, { key: TWO_PEOPLE } ) ), before );
     } );
 
     it( "refuses a setting that is not a yes or a no, and changes nothing", async () => {

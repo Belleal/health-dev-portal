@@ -20,10 +20,12 @@
  * themselves. The fragment's roles gate only the HTML, so the view and the service each check the role themselves.
  */
 
-const { readSetting, writeSetting } = require( "@health-dev-portal/data/files" );
+const { readSetting, settingChanges, writeSetting } = require( "@health-dev-portal/data/files" );
 const { TWO_PEOPLE } = require( "@health-dev-portal/data/review" );
+const { namesOf } = require( "#studio/people" );
 const { refuse } = require( "#studio/refusals" );
 const { requireStudioAdmin } = require( "#studio/roles" );
+const { formatSofia } = require( "#studio/sofia-time" );
 
 /**
  * The Settings screen's data.
@@ -31,14 +33,21 @@ const { requireStudioAdmin } = require( "#studio/roles" );
  * @method
  * @param {Object} db The portal's database.
  * @param {Object} session The requesting session.
- * @returns {Promise<{selfApproval: boolean}>} Whether an approver may approve their own round. Only `"on"` forbids it, as
- *     the review code reads the setting: a missing value, or `"off"`, allows it.
+ * @param {string} [language] The screen's language, for the time; Bulgarian without one.
+ * @returns {Promise<{selfApproval: boolean, lastChange: ({name: string, atText: string}|null)}>} Whether an approver may
+ *     approve their own round. Only `"on"` forbids it, as the review code reads the setting: a missing value, or `"off"`,
+ *     allows it. `lastChange` is who last changed it and when, in Sofia time, or `null` when nobody has since changes
+ *     were recorded; a person with no name on file is shown by the key as stored.
  * @throws {TiException} `E_SEC_UNAUTHORIZED_ACCESS` (403) unless the session is an admin's.
  * @public
  */
-module.exports.settingsView = async ( db, session ) => {
+module.exports.settingsView = async ( db, session, language = "bg" ) => {
     requireStudioAdmin( session );
-    return { selfApproval: await readSetting( db, TWO_PEOPLE ) !== "on" };
+    const [ value, [ latest ], names ] = await Promise.all( [ readSetting( db, TWO_PEOPLE ), settingChanges( db, { key: TWO_PEOPLE, limit: 1 } ), namesOf( db ) ] );
+    return {
+        selfApproval: value !== "on",
+        lastChange: latest ? { name: names.get( latest.by ) || latest.by, atText: formatSofia( new Date( latest.at ), language, { time: true } ) } : null
+    };
 };
 
 /**
@@ -59,5 +68,5 @@ module.exports.saveSettings = async ( db, session, params ) => {
     if ( typeof selfApproval !== "boolean" ) {
         throw refuse( "studio.refused.not-boolean" );
     }
-    await writeSetting( db, TWO_PEOPLE, selfApproval ? "off" : "on" );
+    await writeSetting( db, TWO_PEOPLE, selfApproval ? "off" : "on", { by: ( session.studio && session.studio.key ) || "" } );
 };

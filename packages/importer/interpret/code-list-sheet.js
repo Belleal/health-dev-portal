@@ -59,9 +59,21 @@ function columnRoles( header ) {
 }
 
 
-// Plan 2, Decision 2: a list-specific column holds codes when every value in it, once folded, is printable ASCII
-// without whitespace. CL024's "CL022 Mapping" (01-00А) must fold with CL022's keys or point at keys that no longer
-// exist; CL127's "Risk Group definition" (b. Не) is text and stays as written.
+/**
+ * Folds the list-specific columns that hold codes (plan 2, Decision 2): a column holds codes when every value in it,
+ * once folded, is printable ASCII without whitespace. CL024's "CL022 Mapping" (01-00А) must fold with CL022's keys or
+ * point at keys that no longer exist; CL127's "Risk Group definition" (b. Не) is text and stays as written. A code
+ * list's CSV is folded by the same rule (plan 9b, Task 3), so a list reads the same from either file.
+ *
+ * @method
+ * @param {{name: string}} sheet Where the entries were read from; only its name is used, in each anomaly.
+ * @param {import( "@health-dev-portal/spec-model/definitions" ).CodeListColumn[]} columns
+ * @param {import( "@health-dev-portal/spec-model/definitions" ).CodeListEntry[]} entries Their `values` are folded in place.
+ * @param {import( "@health-dev-portal/spec-model/definitions" ).Anomaly[]} anomalies Receives a `look-alike-letter` per
+ *     folded value.
+ * @returns {void}
+ * @public
+ */
 function foldCodeColumns( sheet, columns, entries, anomalies ) {
     columns.forEach( ( column, index ) => {
         const values = entries.map( ( entry ) => entry.values[ index ] ).filter( ( value ) => value !== null );
@@ -75,6 +87,7 @@ function foldCodeColumns( sheet, columns, entries, anomalies ) {
         }
     } );
 }
+module.exports.foldCodeColumns = foldCodeColumns;
 
 /**
  * Reads one code-list sheet of the nomenclatures workbook (design record §4.6): the name from its title row, the note

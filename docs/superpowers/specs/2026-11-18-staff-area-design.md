@@ -273,12 +273,17 @@ the screen showed.
 ```text
 Sidebar (what a person sees depends on their roles)
   Опашка / Queue                 every role
-  Издания / Releases             every role
-  Качване / Upload a workbook    editor
+  Издания / Releases             editor, reader, approver
+  Версии в разработка / Development versions   editor, reader, approver
+  Качване / Upload a file        editor
   Хора / People                  admin
   Настройки / Settings           admin
   Състояние на средите / Environment status   admin
 ```
+
+As built (plan 9b): Releases and Development versions are an editor's, a reader's and an approver's, and Upload an
+editor's; a studio admin with no other role sees none of the three, and the server refuses them the screens too.
+Until plan 9c brings the queue, the first entry is Начало / Home, the landing every signed-in person has.
 
 ### 6.1 Queue (the home screen)
 
@@ -348,8 +353,9 @@ What needs this person, newest first, in sections that show only for their roles
 ```text
 Качване на работна книга (editor)
   Спецификация   [Е-рецепта ▾]        (a limited editor sees only their specs)
-  Файл           [e-prescription.xlsx]   до 20 MB   (a code list: CL009.csv, or a one-sheet .xlsx)
-  [Качи в разработка]
+  Файл           [e-prescription.xlsx]   до 35 MiB   (a code list: CL009.csv, or a one-sheet .xlsx)
+  Ще се провери и зареди в: Е-рецепта · модул
+  [Провери]  [Зареди в разработка]      (Load waits for a check of this file for this spec)
 → Е-рецепта · разработка
   Аномалии: блокиращи 0 · предупреждения 2  (listed)
   Промени (14): category ▾ · explanation bg · explanation en · [отпадане] … [+ добави промяна]
@@ -366,10 +372,45 @@ What needs this person, newest first, in sections that show only for their roles
     This route stays for good, so the drug agency can apply a register update in one step.
   - **The whole nomenclatures workbook is not uploadable** (Boris). It is a migration input only, for `hdp-migrate`,
     since one file would replace every list at once.
+- **An upload names an existing spec of the right kind** *(plan 9b)*. A spec that is none is refused, and the upload
+  never creates one. The nomenclatures spec is never offered, and refused if named. A module's workbook does not name
+  its spec (all ten public workbooks were measured), so one loads into whichever module spec is chosen.
+- **Check, then confirm** (Boris, 2026-11-20). **Check** reads the file, compares it with the development version, or
+  with the version one would start from, and reports its anomalies and how many items it adds, changes and removes. It
+  writes nothing. **Load into development** sends the same file again, and only that request writes. The browser keeps
+  the file between the two, so the server holds nothing.
+  - Load is offered only after a successful check of that very file (its name, size and last change) for the spec
+    chosen now. Another file or another spec needs a new check, and a check that fails takes Load away again.
+  - The chosen spec is named beside the file and on the check's result: a module's workbook and a code list's CSV say
+    nothing of which spec they are.
+- **A file that cannot be read whole writes nothing** *(plan 9b)*. Some blocking anomalies are found while reading: a
+  missing sheet, header or column; a structure that cannot be built; a name, requirement or cardinality that cannot be
+  read; a message code or rule ID that is malformed; and a message, condition, rule or key met twice, whose second row
+  the reader drops. Stored, the content would hide the defect along with the row. So the upload is refused, with the
+  anomalies that say what to mend. A blocking anomaly the content check finds is saved with the version instead, and
+  stops it being submitted, as for any edit (record §5.3, §5.4). The workbook's Change Notes sheet is not read, so its
+  findings never block. Until that check is written, the version holds one blocking anomaly that says so, and cannot
+  be submitted *(plan 9b's final review; record §5.3)*.
+- **Text no database column can store is refused as not a file of this kind** *(plan 9b's final review)*: U+0000
+  anywhere in the file's text, and an item's key longer than 1,024 bytes. Each checked clean and was a 500 at Load on
+  PostgreSQL alone (record §10.1).
+- **A code list's CSV is the portal's own download layout** (Boris, 2026-11-20): UTF-8 with a BOM, CRLF line endings,
+  every field quoted, and the header `key, description_bg, description_en, display_bg, display_en, <the list's
+  columns>, since, valid_until`. A list downloaded from the public site and uploaded unchanged changes nothing.
+  - The list's columns are matched to the development version's by title, and keep their places. A column new to the
+    list goes after its last one. 43 of the 183 lists of 1.5.33 keep their columns in another order than the download
+    writes them, so a column's order in the file is no change.
+  - The file names no list, so a CSV of another list would load into the chosen one. That is why the screen names the
+    spec before Load.
+- **A code list's own fields stay as the development version holds them** *(plan 9b)*: its status, whether it is
+  dynamic, its visibility, its remark and its English name, and from a CSV also its Bulgarian name and its notes. A
+  single-list file carries none of these, so taking them from it would clear them. The file brings the entries and the
+  columns.
 - **The upload goes into the spec's development version.** If there is none, it starts one; if there is, it loads
-  over it (`startDevelopment`, `loadIntoDevelopment`). It is recorded like an edit, by its actor. For a code list the
-  differences become edits, and the changelog follows (§7.11).
-- **A version under review cannot be loaded over.** The data layer refuses it, and the screen says why.
+  over it (`startDevelopment`, `loadIntoDevelopment`). It is recorded like an edit, by its actor, with the file's name,
+  size and SHA-256. For a code list the differences become edits, and the changelog follows (§7.11).
+- **A version under review cannot be loaded over.** The data layer refuses it, and the screen says why. A check still
+  answers, so the screen can say so before Load is pressed.
 - **The changelog screen** works on the development version's changelog, as the data layer keeps it (`editChangelogEntry`,
   `dropChangelogEntry`, `restoreChangelogEntry`, `addChangelogEntry`):
   - change a category;
@@ -377,10 +418,37 @@ What needs this person, newest first, in sections that show only for their roles
   - drop a detected entry, which stays, marked;
   - add an entry.
 
-  Saving keeps the corrections; submitting freezes them into the round.
+  Saving keeps the corrections; submitting freezes them into the round. As built *(plan 9b)*, a save is one request,
+  written whole or not at all, and each correction names the revision of the entry it was made on. One made on an entry
+  that has changed since, by another editor or by an upload, is refused, and the screen shows the entry as it is now
+  (record §7.5). Every reader of the version sees each entry's category; only an editor of its spec changes it.
+
+  A long changelog comes a hundred entries at a time *(plan 9b's final review)*. A register update changes every entry
+  of a list, one changelog entry each: CL011's would be 39,005, each with a form for an editor, which one screen cannot
+  draw. The entries come in the changelog's own order, which is the order it is published in, never reordered. The
+  screen says how many it shows of how many, and how many of all lack a translation or are flagged to check; **Show
+  more** adds the next hundred after them, with focus on the first it adds. A correction is per entry shown, whatever
+  its page, and a save, or a conflict settled, reads again as many pages as were shown, so the entry just corrected
+  stays on the screen. An entry an editor added, which is about no item, is headed by its category and the start of its
+  text, and shows no empty Before and After.
 - **Submitting** is one or more development versions together, with a summary in both languages (`submitRelease`).
+  - Whether a version can be submitted is the data layer's own check, never a copy of its rules: `submitRelease`'s for a
+    version in no release, and `submitRound`'s for one in a returned release.
+  - A refusal lists every reason, each on its version. A reason on another version of the release is said to be on
+    another version, and names no spec the person may not see.
 - **Resubmitting a returned release** is a new round of it (`submitRound`), after the editor has uploaded again and
   corrected the changelog.
+- **Withdrawing a version** asks first, in the page: the question names the version and says whether the release would
+  be left empty. A release left empty is abandoned. The withdrawal names the release asked about and the consequence
+  the question stated, and the write holds to both under the release's lock: a version in another release since, or a
+  release that another withdrawal has changed so that the answer no longer holds, is refused with nothing written. The
+  screen then reads the release again, so that the question the person gets on pressing Withdraw again says what
+  withdrawing does now.
+- **History.** A release's events leave out those on a version whose spec the person may not see, as its rounds leave
+  out that version's changelog and comments.
+- **The release screen** shows up to 200 changelog entries per version and round, and says how many it leaves out. Plan
+  9c, where the approver reviews on it, decides between paging and no cap *(plan 9b)*. The editor loses nothing by the
+  cap: the Development screen shows the whole changelog, a page at a time.
 
 ### 6.4 Promote
 
@@ -407,6 +475,21 @@ When an approved change carried into a development version conflicts with the ed
 - the release goes back to its editor, as §7.4 says;
 - the version shows its conflicts, one per item, with the base, upstream and current values side by side;
 - the editor keeps one of them (`listConflicts`, `resolveConflict`).
+
+As built *(plan 9b)*:
+- **Two choices, no "combined" until plan 10.** The editor keeps the approved side or their own. Combining the two needs
+  editing in the browser, which is plan 10's; a request that names "combined" is refused by name. Meanwhile an editor
+  combines by uploading a workbook that holds the combined value, then keeping their own.
+- **Where.** The conflicts are a section of the version on the Development screen. Whoever may see the spec reads them;
+  only an editor of the spec settles one.
+- **What is shown.** For each item, only the fields that differ: before the approved change, the approved change, and
+  the editor's value as it is now. After an upload that is the uploaded value, which is what both choices act on, not
+  the value development held when the change came.
+- **Written whole.** Keeping the approved side writes the edit, checks that the conflict is still open, and deletes it,
+  in one batch: a conflict another editor settled meanwhile leaves nothing written. The choice names the item it was
+  made on by its number and its revision, or neither where development lacked it, and is refused as stale once the item
+  under the conflict's key is another: one put under the same key since, even at the same revision, or one put back
+  where there was none. Either choice is recorded with its actor.
 
 ### 6.6 People (admin)
 
@@ -493,5 +576,23 @@ When an approved change carried into a development version conflicts with the ed
 - Layout within the shell's primitives, and the labels' exact wording in both languages.
 - **The upload limits' values.** The nomenclatures workbook is about 5 MB and a module's far smaller (measured in
   §5.7). Start at 20 MB on disk and a decompressed size a few times that, and measure before settling.
+
+  Settled by measurement *(plan 9b)*. 20 MB was already below the largest real file, CL011 (39,005 entries) as CSV. Each
+  limit clears the largest real file with room to spare, measured on 2026-11-20 through the importer's read, five reads
+  of each:
+
+  | Limit | Value | From |
+  |---|---|---|
+  | `maxBytes` | 36,700,160 B (35 MiB) | CL011's CSV, 24,182,356 B, × 1.5, rounded up to a whole MiB |
+  | `maxInflatedBytes` | 93,695,718 B (89.4 MiB) | CL011 as a one-sheet workbook, 31,231,906 B once inflated, × 3 |
+  | `timeoutMs` | 40,330 ms | the slowest read, that workbook's 4,033 ms, × 10 |
+  | `maxMemoryMb` | 362 MB | the read's peak heap, 181 MB on that workbook, × 2 |
+  | `concurrent` | 2 | the portal's own, uploads read, checked or loaded at once: room for one editor's check while another's load runs |
+
+  They are the service configuration's `upload` block, each one it leaves out at the value above, and each is checked as
+  the server is made, so a mistyped one stops the start. Record §10.1 says how each is enforced.
 - Page sizes, sorting within a queue section, and how much of a long changelog shows before "more".
+
+  The Development screen's changelog settled at a hundred entries before **Show more** *(plan 9b's final review)*: a page
+  a person reads through, which the screen draws at once. The release screen's cap stays at 200 until 9c.
 - How the test cache stand-in grows to hold sessions: the members the framework is measured to call, as it does now.

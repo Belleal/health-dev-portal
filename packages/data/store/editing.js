@@ -18,10 +18,10 @@
 const crypto = require( "node:crypto" );
 const { checkContent } = require( "@health-dev-portal/importer/check" );
 const { RELEASE_STATUS, SPEC_KIND, STAGE } = require( "@health-dev-portal/spec-model/kinds" );
-const { refreshChangelog } = require( "#changelog" );
+const { refreshWritten } = require( "#changelog" );
 const { ConstraintError } = require( "#database" );
-const { decodeContent, decodeRows, encodeContent } = require( "#items" );
-const { diffRows, nextAfter, sameData } = require( "#item-diff" );
+const { contentHash, decodeContent, decodeRows } = require( "#items" );
+const { diffKeyed, keyDecoded, nextAfter, sameData } = require( "#item-diff" );
 const { editStatement, guardStatements, reviewStatement, staleStatement } = require( "#schema" );
 const { loadTargets } = require( "#targets" );
 const { FrozenVersionError, UnderReviewError, anomalyReplacement, editLogStatement, loadItems, rowStatements, rowsAfter } = require( "#versions" );
@@ -224,9 +224,15 @@ const changes = ( stored, rows, touched ) => {
 const EDITED = Object.freeze( [ STAGE.DEVELOPMENT, STAGE.IMPLEMENTATION ] );
 
 // `author` is the person editing, or `null` for the portal's own recheck — which still runs on a version under review,
-// since approved changes reach it there (§7.4).
-const edit = async ( db, store, versionId, edits, author ) => {
+// since approved changes reach it there (§7.4). `along` is what another write must hold in the edit's own batch, or `null`
+// (`applyEditsWith`). `review` refuses a version under review, as a person's edit is refused: an upload's own recheck asks it,
+// so that one landing after a submission does not rewrite what the approver reviews (plan 9b's final review, I1).
+const edit = async ( db, store, versionId, edits, author, along = null, review = author !== null ) => {
     for ( let attempt = 1; attempt <= ATTEMPTS; attempt += 1 ) {
+        // Before each attempt: a guard of `along` that refused the last one is named here, by the check's own error.
+        if ( along !== null ) {
+            await along.check();
+        }
         // The hash is read before the rows: an edit landing between them makes this batch stale, and never lets it write
         // over rows newer than the hash it checks.
         const version = await db.get( `SELECT v.spec_id, v.number, v.stage, v.content_hash, v.next_item_no, s.kind, r.status AS release_status FROM versions v
@@ -237,34 +243,48 @@ const edit = async ( db, store, versionId, edits, author ) => {
         if ( !EDITED.includes( version.stage ) ) {
             throw new TypeError( `Version ${ versionId } is in ${ version.stage }: only a version in development or implementation is edited (design record §7.4).` );
         }
-        if ( author && version.release_status === RELEASE_STATUS.REVIEW ) {
+        if ( review && version.release_status === RELEASE_STATUS.REVIEW ) {
             throw new UnderReviewError( versionId );
         }
         if ( version.content_hash === null ) {
             throw new TypeError( `Version ${ versionId } has no content to edit.` );
         }
         const stored = await loadItems( db, versionId );
+        // What `along` made the edits on, checked on the very rows they are applied to, which the stale guard below holds to the batch.
+        if ( along !== null && along.verify ) {
+            along.verify( stored );
+        }
         const working = edited( versionId, version.kind, stored, edits, version.next_item_no );
         // Checked as it now stands, and its derived parts — conditions, bindings, a list's key type — folded back by key, so
-        // an unchanged one keeps its number and revision.
-        const { content } = decodeRows( version.kind, version.spec_id, version.number, working.rows );
-        const checked = checkContent( version.kind, content, await loadTargets( db, store, versionId ) );
-        const folded = diffRows( version.kind, working.rows, checked.content, working.next );
+        // an unchanged one keeps its number and revision. One decoding serves the check, the keys and the hash, each taken
+        // before the check sees the content so that nothing it does can move a key: CL011's rows, decoded three times, took
+        // 0.45 s of every edit (plan 9b, Task 4b).
+        const decoded = decodeRows( version.kind, version.spec_id, version.number, working.rows );
+        const keyed = keyDecoded( version.kind, decoded );
+        const unfolded = contentHash( version.kind, decoded.content );
+        const checked = checkContent( version.kind, decoded.content, await loadTargets( db, store, versionId ) );
+        const folded = diffKeyed( version.kind, keyed, working.rows, checked.content, working.next );
         const rows = rowsAfter( working.rows, folded );
         const change = changes( stored, rows, working.touched );
-        // Hashed as `storeContent` hashes, from the content the rows hold, so equal content hashes alike whatever its history.
-        const hash = encodeContent( version.kind, decodeContent( version.kind, version.spec_id, version.number, rows ) ).hash;
+        // Hashed as `storeContent` hashes, from the content the rows hold, so equal content hashes alike whatever its history:
+        // when the check folded nothing back, the rows hold what was decoded and hashed above.
+        const same = !folded.updates.length && !folded.inserts.length && !folded.deletes.length && !folded.moves.length;
+        let content = null;
+        const written = () => content || ( content = decodeContent( version.kind, version.spec_id, version.number, rows ) );
+        const hash = same ? unfolded : contentHash( version.kind, written() );
         try {
             await db.batch( [
                 ...guardStatements( versionId ),
                 // Checked again under the lock a submission takes too: an edit computed before it and sent after it is refused.
-                ...( author ? [ reviewStatement( versionId ) ] : [] ),
+                ...( review ? [ reviewStatement( versionId ) ] : [] ),
                 staleStatement( versionId, version.content_hash, version.next_item_no ),
                 ...edits.filter( ( one ) => one.op !== "insert" ).map( ( one ) => editStatement( versionId, one.item, one.revision ) ),
+                ...( along === null ? [] : along.guards ),
                 ...rowStatements( versionId, change ),
                 ...anomalyReplacement( versionId, rows, checked.anomalies ),
                 { sql: "UPDATE versions SET content_hash = ?, next_item_no = ? WHERE id = ?", params: [ hash, nextAfter( working.next, folded ), versionId ] },
-                ...( author ? [ editLogStatement( versionId, author, edits ) ] : [] )
+                ...( author ? [ editLogStatement( versionId, author, edits ) ] : [] ),
+                ...( along === null ? [] : along.statements )
             ] );
         } catch ( error ) {
             if ( error instanceof ConstraintError && error.constraint === "write_guard" ) {
@@ -280,7 +300,8 @@ const edit = async ( db, store, versionId, edits, author ) => {
             throw error;
         }
         // Every content write is followed by its own refresh, so one that loses to a later edit is made good by that edit's.
-        await refreshChangelog( db, versionId );
+        // It is given what was written, which it uses while the version still holds it, instead of reading it back.
+        await refreshWritten( db, versionId, { hash: hash, content: written } );
         return {
             revisions: Object.fromEntries( change.updates.map( ( row ) => [ row.item_no, row.revision ] ) ),
             inserted: working.inserted,
@@ -332,15 +353,43 @@ module.exports.authorOf = ( options ) => {
 module.exports.applyEdits = async ( db, store, versionId, edits, options ) => edit( db, store, versionId, edits, module.exports.authorOf( options ) );
 
 /**
- * Checks a development version as it stands and writes what the check gives: its derived parts and its anomalies. The
- * workbook route and a carried change call it after they write content.
+ * `applyEdits`, with another write the data layer makes that must commit or fail with the edit, in its one batch. `guards`
+ * go behind the edit's own guards, before anything is written, and `statements` after the edit's writes and its log row. A
+ * guard of `along` refuses with the `stale_guard` check, as the edit's stale guard does: the batch is then tried again, and
+ * `check`, which runs before every attempt, throws the error that names why it may not go ahead. `verify`, when given, is
+ * handed the rows each attempt reads, before the edits are applied to them, and throws when they are no longer what the
+ * edits were made on; the edit's stale guard holds those rows to the batch. For the data layer's own callers: resolving a
+ * conflict to the approved side writes the edit and the conflict's delete together (`resolveConflict`).
  *
  * @method
  * @param {import( "#definitions" ).Database} db
  * @param {import( "#definitions" ).FileStore} store
  * @param {string} versionId
+ * @param {import( "#definitions" ).Edit[]} edits
+ * @param {{actor: string, now: Date}} options
+ * @param {{check: function(): Promise<void>, verify?: function( import( "#definitions" ).ItemRow[] ): void, guards: import( "#definitions" ).Statement[],
+ *     statements: import( "#definitions" ).Statement[]}} along
+ * @returns {Promise<import( "#definitions" ).EditResult>}
+ * @throws {Error} What `applyEdits` throws, and what `check` and `verify` throw.
+ * @private
+ */
+module.exports.applyEditsWith = async ( db, store, versionId, edits, options, along ) => edit( db, store, versionId, edits, module.exports.authorOf( options ),
+    { check: along.check, verify: along.verify || null, guards: along.guards, statements: along.statements } );
+
+/**
+ * Checks a development version as it stands and writes what the check gives: its derived parts and its anomalies. The
+ * workbook route and a carried change call it after they write content. A carried change's check still lands on a version
+ * under review, since approved changes reach it there (design record §7.4, §7.8); an upload's asks `review`, and is refused
+ * there instead, so that what the approver reviews is what was submitted (plan 9b's final review, I1).
+ *
+ * @method
+ * @param {import( "#definitions" ).Database} db
+ * @param {import( "#definitions" ).FileStore} store
+ * @param {string} versionId
+ * @param {{review?: boolean}} [options] `review` refuses a version under review, in the batch as an edit does.
  * @returns {Promise<import( "@health-dev-portal/spec-model/definitions" ).Anomaly[]>}
  * @throws {TypeError} For a version in another stage than development or implementation.
+ * @throws {UnderReviewError} With `review`, when the version is under review; nothing is written.
  * @public
  */
-module.exports.recheckVersion = async ( db, store, versionId ) => ( await edit( db, store, versionId, [], null ) ).anomalies;
+module.exports.recheckVersion = async ( db, store, versionId, options = {} ) => ( await edit( db, store, versionId, [], null, null, options.review === true ) ).anomalies;

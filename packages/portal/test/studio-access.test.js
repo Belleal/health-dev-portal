@@ -19,20 +19,25 @@
  * Who reaches the studio, against a real server on a copy of the seed (plan 9a): its sign-in screen at /studio/, its
  * addresses refused to anyone not signed in in whatever case they are written, every public page as anonymous and as
  * cacheable as it was with sign-in on, a person recorded at first sign-in, and the roles a session carries following the
- * person's grants from one request to the next; then the table of every view and service against every role.
+ * person's grants from one request to the next; then the table of every view and service against every role, the editor's
+ * round (plan 9b) included.
  */
 
 const { after, before, describe, it } = require( "node:test" );
 const assert = require( "node:assert/strict" );
 // First: it sets the environment ti-engine reads as it loads.
-const { SEED, SEEDED, assertPublic, get, rawStatus, startPortal } = require( "./support/server" );
+const { SEED, SEEDED, assertPublic, get, rawStatus, seedContent, startPortal } = require( "./support/server" );
 const { elementOf, pagesToCheck } = require( "./support/pages" );
+const { SUMMARY, conflicted, developing, returned, returnedRelease, withPortalData } = require( "./support/rounds" );
 const { grant, signIn } = require( "./support/staff" );
+const { listConflicts } = require( "@health-dev-portal/data/carry" );
+const { loadEntries } = require( "@health-dev-portal/data/changelog" );
 const { openDatabase } = require( "@health-dev-portal/data/database" );
 const { readSetting } = require( "@health-dev-portal/data/files" );
 const { TWO_PEOPLE } = require( "@health-dev-portal/data/review" );
 const { addMaintenance } = require( "@health-dev-portal/data/status" );
 const { EVERY_SPEC, ROLE, listPeople } = require( "@health-dev-portal/data/staff" );
+const { codeListCsv } = require( "@health-dev-portal/spec-model/downloads" );
 const paths = require( "#paths" );
 
 const BRIEF = "public, max-age=60";
@@ -170,7 +175,7 @@ describe( "The studio's access", { skip: !SEEDED && "build the seed first: npm r
     // and an allowed one must leave the data as it found it, so that no cell depends on another.
     describe( "the table of views and services against roles", () => {
         const ADMINS = [ "admin", "config-admin" ];
-        const REFUSED = [ "nobody", "reader", "editor", "approver" ];
+        const REFUSED = [ "nobody", "reader", "editor", "editor-cl009", "approver" ];
         const SERVICE_NAMES = [ "people-grants", "settings-save", "status-set", "maintenance-add", "maintenance-cancel" ];
         const TABLES = [ "staff_grant_changes", "status_updates", "maintenance_windows" ];
         const sessions = new Map();
@@ -238,6 +243,8 @@ describe( "The studio's access", { skip: !SEEDED && "build the seed first: npm r
             for ( const [ username, role ] of [ [ "reader", ROLE.READER ], [ "editor", ROLE.EDITOR ], [ "approver", ROLE.APPROVER ], [ "admin", ROLE.ADMIN ] ] ) {
                 await grant( portal.database, username, [ { role: role, spec: EVERY_SPEC } ] );
             }
+            // An editor of one spec alone: the editor's round (plan 9b) tells their own spec from another's.
+            await grant( portal.database, "editor-cl009", [ { role: ROLE.EDITOR, spec: "CL009" } ] );
             atStart = await withDatabase( idsOf );
         } );
 
@@ -275,7 +282,7 @@ describe( "The studio's access", { skip: !SEEDED && "build the seed first: npm r
             const response = await view( "config", null );
             assert.equal( response.status, 200 );
             const { data } = await response.json();
-            assert.deepEqual( [ data.auth, data.studio ], [ { isAuthenticated: false }, { admin: false } ] );
+            assert.deepEqual( [ data.auth, data.studio ], [ { isAuthenticated: false }, { admin: false, editor: false, development: false } ] );
             assert.equal( JSON.stringify( data ).includes( "example.test" ), false );
         } );
 
@@ -326,6 +333,288 @@ describe( "The studio's access", { skip: !SEEDED && "build the seed first: npm r
 
         it( "leaves the data as it found it, after every cell above", async () => {
             assert.deepEqual( await withDatabase( idsOf ), atStart );
+        } );
+
+        // The editor's round (plan 9b, Task 10): every view, screen and service 9b added, against everyone who might ask, and the editor of
+        // CL009 once on their own spec and once on another's. A refused cell is the status the server answers over HTTP, with nothing of
+        // anyone's in the answer, and the data as it was by a snapshot of everything an editor's write touches. An allowed cell is let
+        // through, which is all it asserts: what the call then does is its feature's test. Every refused cell sends what the allowed one
+        // sends, so that only the guard stands between it and a write.
+        //
+        // A submission, a round and a withdrawal cannot be taken back, as the admin cells above are, and the editor of CL009 has one
+        // development version to act on. So that version moves through the round in the order of the cells, as the lifecycle moves it:
+        // conflicted, its conflict kept, corrected, uploaded into, submitted, returned and resubmitted, returned and withdrawn. Each cell that
+        // moves it says the state it starts from, and checks it.
+        describe( "the editor's round against roles (plan 9b)", () => {
+            // Refused every service of the round by the editor role itself, before any spec is looked at.
+            const NOT_EDITORS = [ "nobody", "reader", "approver", "admin", "config-admin" ];
+            // Refused every view of the round: nobody, a studio admin with no other role, and the configuration's admin.
+            const NOT_READERS = [ "nobody", "admin", "config-admin" ];
+            const READERS = [ "reader", "editor", "editor-cl009", "approver" ];
+            const SERVICES = [ "changelog-save", "conflict-resolve", "release-submit", "release-resubmit", "version-withdraw" ];
+            // `own` is CL009, the limited editor's spec, and `other` CL030, another's: each a development version with a conflict an
+            // approved change caused, and the release that approved it.
+            const fixtures = {};
+            let corrections = 0;
+
+            const data = ( work ) => withPortalData( portal, work );
+            // Everything an editor's write touches: each version's content and release, its anomalies, the edit log, the changelog, the
+            // conflicts with what each holds, and the releases with their rounds and events. A conflict by its ID alone, and no anomaly, let a
+            // refused request that rewrote either pass as having written nothing (CodeRabbit on PR 11).
+            const snapshot = () => data( async ( db ) => JSON.stringify( [
+                await db.all( "SELECT id, stage, content_hash, release_id FROM versions ORDER BY id" ),
+                await db.all( "SELECT version_id, anomaly_no, item_no, type, level, message, details FROM anomalies ORDER BY version_id, anomaly_no" ),
+                await db.all( "SELECT version_id, edit_no FROM edit_log ORDER BY version_id, edit_no" ),
+                await db.all( "SELECT id, revision, category, text_bg, text_en, dropped FROM changelog_entries ORDER BY id" ),
+                await db.all( "SELECT id, version_id, item_key, base_data, upstream_data, current_data, created_at FROM conflicts ORDER BY id" ),
+                await db.all( "SELECT id, status FROM releases ORDER BY id" ),
+                await db.all( "SELECT id, round_no, decision FROM rounds ORDER BY id" ),
+                await db.all( "SELECT round_id, version_id FROM round_versions ORDER BY round_id, version_id" ),
+                await db.all( "SELECT id FROM release_events ORDER BY id" )
+            ] ) );
+            // A file sent as the Upload screen sends it: its bytes, its name percent-encoded, and the session's token.
+            const upload = ( spec, step, session, body ) => fetch( `${ portal.url }/app/upload/${ spec }?step=${ step }`, { method: "POST", redirect: "manual",
+                headers: { accept: "application/json", "content-type": "application/octet-stream", "x-upload-name": encodeURIComponent( `${ spec }.csv` ),
+                    ...( session === null ? {} : { cookie: session.cookie, "x-xsrf-token": session.token, origin: portal.url } ) }, body: body } );
+            // Nothing of the round in a refusal either: no spec, no change's text and no release's summary.
+            const assertEmpty = async ( response, message ) => {
+                const text = await response.clone().text();
+                for ( const leaked of [ "CL0", "ynthetic", "Синтетич" ] ) {
+                    assert.equal( text.includes( leaked ), false, `${ message }: the answer holds ${ leaked }` );
+                }
+                await assertBare( response, message );
+            };
+            const refused = async ( message, send, status = 403 ) => {
+                const before = await snapshot();
+                const response = await send();
+                assert.equal( response.status, status, `${ message }: ${ await response.clone().text() }` );
+                await assertEmpty( response, message );
+                assert.equal( await snapshot(), before, `${ message }: nothing changed` );
+            };
+            const allowed = async ( message, send ) => {
+                const response = await send();
+                assert.equal( response.status, 200, `${ message }: ${ await response.clone().text() }` );
+                return response;
+            };
+            const dataOf = async ( response ) => ( await response.json() ).data;
+            const as = ( username ) => sessions.get( username );
+
+            before( async () => {
+                fixtures.own = await data( ( db, store ) => conflicted( db, store, "CL009" ) );
+                fixtures.other = await data( ( db, store ) => conflicted( db, store, "CL030" ) );
+            } );
+
+            it( "refuses every view, screen and service of the round to an anonymous caller, in the status the framework uses", async () => {
+                const before = await snapshot();
+                for ( const name of [ "upload-specs", "development", "development-version?spec=CL009", `conflicts?version=${ fixtures.own.version }`, "releases",
+                    `release?id=${ fixtures.own.release }` ] ) {
+                    const answer = await view( name, null );
+                    assert.equal( answer.status, 401, `${ name }: JSON` );
+                    await assertEmpty( answer, `${ name }: JSON` );
+                }
+                for ( const name of [ "upload", "development", "releases", `release?id=${ fixtures.own.release }` ] ) {
+                    const page = await fetch( `${ portal.url }/app/${ name }`, { redirect: "manual", headers: { accept: "text/html" } } );
+                    assert.deepEqual( [ page.status, page.headers.get( "location" ), page.headers.get( "set-cookie" ) ], [ 303, "/studio/", null ], `${ name }: page` );
+                    const fragment = await screen( name, null );
+                    assert.deepEqual( [ fragment.status, fragment.headers.get( "hx-redirect" ), await fragment.text() ], [ 204, "/studio/", "" ], `${ name }: htmx` );
+                }
+                // A token with no session: what a script that fetched /csrf-token would have.
+                const first = await fetch( `${ portal.url }/csrf-token`, { redirect: "manual" } );
+                const cookie = first.headers.getSetCookie().map( ( line ) => line.split( ";" )[ 0 ] ).join( "; " );
+                const tokened = { cookie: cookie, token: decodeURIComponent( /ti-xsrf-token=([^;]+)/.exec( cookie )[ 1 ] ) };
+                const sends = [ ...SERVICES.map( ( name ) => [ name, ( session ) => service( name, session, {} ) ] ),
+                    ...[ "check", "load" ].map( ( step ) => [ `upload, ${ step }`, ( session ) => upload( "CL009", step, session, Buffer.from( "Код;Описание\r\n" ) ) ] ) ];
+                for ( const [ name, send ] of sends ) {
+                    const bare = await send( null );
+                    assert.equal( bare.status, 403, `${ name }: no token` );
+                    await assertEmpty( bare, `${ name }: no token` );
+                    const anonymous = await send( tokened );
+                    assert.equal( anonymous.status, 401, `${ name }: a token, no session` );
+                    await assertEmpty( anonymous, `${ name }: a token, no session` );
+                }
+                assert.equal( await snapshot(), before, "nothing changed" );
+            } );
+
+            it( "upload-specs and the Upload screen are an editor's, and the editor of CL009 is offered CL009 alone", async () => {
+                for ( const username of NOT_EDITORS ) {
+                    await refused( `${ username }: upload-specs`, () => view( "upload-specs", as( username ) ) );
+                    await refused( `${ username }: the Upload screen`, () => screen( "upload", as( username ) ) );
+                }
+                const offered = {};
+                for ( const username of [ "editor", "editor-cl009" ] ) {
+                    await allowed( `${ username }: the Upload screen`, () => screen( "upload", as( username ) ) );
+                    offered[ username ] = ( await dataOf( await allowed( `${ username }: upload-specs`, () => view( "upload-specs", as( username ) ) ) ) ).specs.map( ( one ) => one.id );
+                }
+                assert.ok( offered.editor.includes( "CL009" ) && offered.editor.includes( "CL030" ) );
+                assert.deepEqual( offered[ "editor-cl009" ], [ "CL009" ] );
+            } );
+
+            it( "development and its screen are a reader's, an editor's and an approver's, and the editor of CL009 sees CL009's alone", async () => {
+                for ( const username of NOT_READERS ) {
+                    await refused( `${ username }: development`, () => view( "development", as( username ) ) );
+                    await refused( `${ username }: the Development screen`, () => screen( "development", as( username ) ) );
+                }
+                const listed = {};
+                for ( const username of READERS ) {
+                    await allowed( `${ username }: the Development screen`, () => screen( "development", as( username ) ) );
+                    listed[ username ] = ( await dataOf( await allowed( `${ username }: development`, () => view( "development", as( username ) ) ) ) ).versions.map( ( one ) => one.spec );
+                }
+                assert.ok( listed.reader.includes( "CL009" ) && listed.reader.includes( "CL030" ) );
+                assert.deepEqual( listed[ "editor-cl009" ], [ "CL009" ] );
+            } );
+
+            it( "development-version is a reader's, an editor's and an approver's, and the editor of CL009's on CL009 alone", async () => {
+                const ask = ( spec, username ) => view( `development-version?spec=${ spec }`, as( username ) );
+                for ( const username of NOT_READERS ) {
+                    await refused( `${ username }: CL030`, () => ask( "CL030", username ) );
+                }
+                await refused( "editor-cl009: another's spec", () => ask( "CL030", "editor-cl009" ) );
+                for ( const username of [ "reader", "editor", "approver" ] ) {
+                    await allowed( `${ username }: CL030`, () => ask( "CL030", username ) );
+                }
+                await allowed( "editor-cl009: their own spec", () => ask( "CL009", "editor-cl009" ) );
+            } );
+
+            it( "conflicts are a reader's, an editor's and an approver's to read, and the editor of CL009's on CL009 alone", async () => {
+                const ask = ( version, username ) => view( `conflicts?version=${ encodeURIComponent( version ) }`, as( username ) );
+                for ( const username of NOT_READERS ) {
+                    await refused( `${ username }: CL030's`, () => ask( fixtures.other.version, username ) );
+                }
+                await refused( "editor-cl009: another's spec", () => ask( fixtures.other.version, "editor-cl009" ) );
+                for ( const username of [ "reader", "editor", "approver" ] ) {
+                    await allowed( `${ username }: CL030's`, () => ask( fixtures.other.version, username ) );
+                }
+                await allowed( "editor-cl009: their own spec", () => ask( fixtures.own.version, "editor-cl009" ) );
+            } );
+
+            it( "releases and the Releases screen are a reader's, an editor's and an approver's, and the editor of CL009 sees CL009's alone", async () => {
+                for ( const username of NOT_READERS ) {
+                    await refused( `${ username }: releases`, () => view( "releases", as( username ) ) );
+                    await refused( `${ username }: the Releases screen`, () => screen( "releases", as( username ) ) );
+                }
+                const listed = {};
+                for ( const username of READERS ) {
+                    await allowed( `${ username }: the Releases screen`, () => screen( "releases", as( username ) ) );
+                    listed[ username ] = ( await dataOf( await allowed( `${ username }: releases`, () => view( "releases", as( username ) ) ) ) ).releases;
+                }
+                assert.ok( [ fixtures.own.release, fixtures.other.release ].every( ( id ) => listed.reader.some( ( one ) => one.id === id ) ) );
+                assert.ok( listed[ "editor-cl009" ].some( ( one ) => one.id === fixtures.own.release ), "their own release" );
+                assert.ok( listed[ "editor-cl009" ].every( ( one ) => one.versions.every( ( version ) => version.spec === "CL009" ) ), "no release that holds another's spec" );
+            } );
+
+            it( "a release and its screen are a reader's, an editor's and an approver's, and the editor of CL009's for a release of CL009 alone", async () => {
+                const ask = ( id, username ) => view( `release?id=${ encodeURIComponent( id ) }`, as( username ) );
+                for ( const username of NOT_READERS ) {
+                    await refused( `${ username }: CL030's release`, () => ask( fixtures.other.release, username ) );
+                    await refused( `${ username }: the release screen`, () => screen( `release?id=${ fixtures.other.release }`, as( username ) ) );
+                }
+                await refused( "editor-cl009: a release of another's spec", () => ask( fixtures.other.release, "editor-cl009" ) );
+                for ( const username of [ "reader", "editor", "approver" ] ) {
+                    await allowed( `${ username }: CL030's release`, () => ask( fixtures.other.release, username ) );
+                }
+                await allowed( "editor-cl009: a release of their own spec", () => ask( fixtures.own.release, "editor-cl009" ) );
+                for ( const username of READERS ) {
+                    await allowed( `${ username }: the release screen`, () => screen( `release?id=${ fixtures.own.release }`, as( username ) ) );
+                }
+            } );
+
+            // CL009's development version starts here with the conflict `conflicted` left it, and leaves with it kept.
+            it( "conflict-resolve is an editor's of the conflict's spec: the editor of CL009 settles CL009's alone, and every other is refused", async () => {
+                const choice = async ( version ) => {
+                    const [ one ] = await data( ( db ) => listConflicts( db, version ) );
+                    assert.ok( one, `${ version } has a conflict left to settle` );
+                    return { conflict: one.id, choose: "current", item: one.item, revision: one.revision };
+                };
+                for ( const username of [ ...NOT_EDITORS, "editor-cl009" ] ) {
+                    const body = await choice( fixtures.other.version );
+                    await refused( `${ username }: CL030's conflict`, () => service( "conflict-resolve", as( username ), body ) );
+                }
+                await allowed( "editor: CL030's conflict", async () => service( "conflict-resolve", as( "editor" ), await choice( fixtures.other.version ) ) );
+                await allowed( "editor-cl009: CL009's conflict", async () => service( "conflict-resolve", as( "editor-cl009" ), await choice( fixtures.own.version ) ) );
+            } );
+
+            it( "changelog-save is an editor's of the version's spec: the editor of CL009 corrects CL009's alone, and every other is refused", async () => {
+                // An entry's English text, against the revision it has now.
+                const correction = async ( version ) => {
+                    const [ entry ] = await data( ( db ) => loadEntries( db, version ) );
+                    corrections += 1;
+                    return { version: version, corrections: [ { entry: entry.id, revision: entry.revision, textEn: `A correction by the access table, ${ corrections }` } ] };
+                };
+                for ( const username of [ ...NOT_EDITORS, "editor-cl009" ] ) {
+                    const body = await correction( fixtures.other.version );
+                    await refused( `${ username }: CL030's changelog`, () => service( "changelog-save", as( username ), body ) );
+                }
+                await allowed( "editor: CL030's changelog", async () => service( "changelog-save", as( "editor" ), await correction( fixtures.other.version ) ) );
+                await allowed( "editor-cl009: CL009's changelog", async () => service( "changelog-save", as( "editor-cl009" ), await correction( fixtures.own.version ) ) );
+            } );
+
+            it( "the upload route is an editor's of the spec, in both steps: the editor of CL009 uploads into CL009 alone, and every other is refused", async () => {
+                // A list as the seed published it, its last entry's description changed: what an editor would upload.
+                const fileOf = async ( spec ) => {
+                    const content = structuredClone( await seedContent( spec, SEED.nomenclatures ) );
+                    content.list.entries[ content.list.entries.length - 1 ].description.bg = "Описание, променено от таблицата на достъпа";
+                    return Buffer.from( codeListCsv( content ) );
+                };
+                const files = { CL008: await fileOf( "CL008" ), CL009: await fileOf( "CL009" ) };
+                for ( const step of [ "check", "load" ] ) {
+                    for ( const username of [ ...NOT_EDITORS, "editor-cl009" ] ) {
+                        await refused( `${ username }: CL008, ${ step }`, () => upload( "CL008", step, as( username ), files.CL008 ) );
+                    }
+                    await allowed( `editor: CL008, ${ step }`, () => upload( "CL008", step, as( "editor" ), files.CL008 ) );
+                    await allowed( `editor-cl009: CL009, ${ step }`, () => upload( "CL009", step, as( "editor-cl009" ), files.CL009 ) );
+                }
+            } );
+
+            // CL009's development version starts here in no release, its conflict kept, and leaves in a release under review.
+            it( "release-submit is an editor's of every version's spec: the editor of CL009 submits CL009's alone, and every other is refused", async () => {
+                const own = fixtures.own.version;
+                await data( async ( db ) => {
+                    assert.deepEqual( await listConflicts( db, own ), [], "CL009's conflict is settled" );
+                    assert.equal( ( await db.get( "SELECT release_id FROM versions WHERE id = ?", [ own ] ) ).release_id, null, "CL009's version is in no release" );
+                } );
+                const other = await data( ( db, store ) => developing( db, store, "CL012" ) );
+                const body = ( version ) => ( { versions: [ version ], summary: { ...SUMMARY } } );
+                for ( const username of [ ...NOT_EDITORS, "editor-cl009" ] ) {
+                    await refused( `${ username }: CL012's`, () => service( "release-submit", as( username ), body( other ) ) );
+                }
+                await allowed( "editor: CL012's", () => service( "release-submit", as( "editor" ), body( other ) ) );
+                fixtures.ownRelease = ( await dataOf( await allowed( "editor-cl009: CL009's", () => service( "release-submit", as( "editor-cl009" ), body( own ) ) ) ) ).release;
+            } );
+
+            // CL009's release starts here under review, and leaves under review again, in its second round.
+            it( "release-resubmit is an editor's of every spec in the release: the editor of CL009 resubmits a release of CL009 alone, and every other is refused", async () => {
+                assert.ok( fixtures.ownRelease, "the editor of CL009 submitted a release above" );
+                await data( ( db ) => returned( db, fixtures.ownRelease ) );
+                const { release: other } = await data( ( db, store ) => returnedRelease( db, store, [ "CL013" ] ) );
+                for ( const username of [ ...NOT_EDITORS, "editor-cl009" ] ) {
+                    await refused( `${ username }: CL013's release`, () => service( "release-resubmit", as( username ), { release: other } ) );
+                }
+                await allowed( "editor: CL013's release", () => service( "release-resubmit", as( "editor" ), { release: other } ) );
+                await allowed( "editor-cl009: CL009's release", () => service( "release-resubmit", as( "editor-cl009" ), { release: fixtures.ownRelease } ) );
+            } );
+
+            // CL009's release starts here under review, and leaves abandoned, its version back in development.
+            it( "version-withdraw is an editor's of every spec in the release: the editor of CL009 withdraws from a release of CL009 alone, and every other is refused", async () => {
+                assert.ok( fixtures.ownRelease, "the editor of CL009 submitted a release above" );
+                await data( ( db ) => returned( db, fixtures.ownRelease ) );
+                const { release, versions } = await data( ( db, store ) => returnedRelease( db, store, [ "CL014" ] ) );
+                // As the screen sends it: the release asked about, and the consequence it stated, the last version abandoning its release.
+                const body = ( version, of ) => ( { version: version, release: of, abandons: true } );
+                for ( const username of [ ...NOT_EDITORS, "editor-cl009" ] ) {
+                    await refused( `${ username }: CL014's`, () => service( "version-withdraw", as( username ), body( versions.CL014, release ) ) );
+                }
+                // Authorised on their own release, a version of another one is not withdrawn from it: the write holds to the release the
+                // request was authorised on, where it once found the version's release again for itself (CodeRabbit on PR 11, roles.js:209).
+                let kept = null;
+                await refused( "editor-cl009: CL014's version, named with CL009's release", async () => {
+                    const response = await service( "version-withdraw", as( "editor-cl009" ), body( versions.CL014, fixtures.ownRelease ) );
+                    kept = response.clone();
+                    return response;
+                }, 409 );
+                assert.equal( ( await kept.json() ).exception.data.details, "studio.refused.withdraw-changed", "refused as a release that has changed" );
+                await allowed( "editor: CL014's", () => service( "version-withdraw", as( "editor" ), body( versions.CL014, release ) ) );
+                await allowed( "editor-cl009: CL009's", () => service( "version-withdraw", as( "editor-cl009" ), body( fixtures.own.version, fixtures.ownRelease ) ) );
+            } );
         } );
     } );
 } );

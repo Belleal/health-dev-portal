@@ -32,8 +32,10 @@ const CHANGELOG_FORMAT = "nhis-changelog/1";
 const SIGNATURE_NOTE = "<!-- Тук е XML подписът (xmldsig). / The XML signature goes here (xmldsig). -->";
 
 // What a spreadsheet reads as the start of a formula. A cell that begins with one runs as a formula when the file is
-// opened, so an entry such as `=HYPERLINK(...)` would run on a reader's machine (OWASP, CSV injection).
-const FORMULA = /^[=+\-@\t\r]/;
+// opened, so an entry such as `=HYPERLINK(...)` would run on a reader's machine (OWASP, CSV injection). A text that starts
+// with apostrophes before one is escaped as well, with one more: the upload takes one apostrophe off any such field, so
+// without it a value of the list's own such as `'=x` read back as `=x` (CodeRabbit on PR 11).
+const FORMULA = /^'*[=+\-@\t\r]/;
 
 const quoted = ( value ) => {
     let text = value === null || value === undefined ? "" : String( value );
@@ -68,8 +70,9 @@ module.exports.codeListJson = ( content ) => {
 
 /**
  * A code list as CSV for spreadsheets: UTF-8 with a byte order mark (the character is returned; the caller encodes it),
- * CRLF line ends, every field quoted. A field that starts with `=`, `+`, `-`, `@`, a tab or a carriage return is
- * prefixed with `'`, so that no spreadsheet runs it as a formula; the JSON is the exact download.
+ * CRLF line ends, every field quoted. A field that starts with `=`, `+`, `-`, `@`, a tab or a carriage return, or with
+ * apostrophes before one, is prefixed with `'`, so that no spreadsheet runs it as a formula and the upload, which takes
+ * that apostrophe off, reads it back whole; the JSON is the exact download.
  *
  * @method
  * @param {import( "#definitions" ).CodeListVersion} content
