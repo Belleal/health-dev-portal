@@ -147,9 +147,9 @@ module.exports.releaseIs = ( releaseId, status ) => ( { sql: "INSERT INTO write_
     params: [ releaseId, status ] } );
 
 // Each version of a round locked, then checked unchanged since its changelog was taken (§7.4) and free of blocking anomalies;
-// a version entering the release is checked, under its lock, to be in no release yet.
-const lockedRound = ( round, entering ) => round.flatMap( ( row ) => [ ...guardStatements( row.id ), staleStatement( row.id, row.content_hash ),
-    unblocked( row.id ), ...( entering.includes( row ) ? [ unreleased( row.id ) ] : [] ) ] );
+// a version entering the release is checked, under its lock, to be in no release yet, and one already in it to be in it still.
+const lockedRound = ( round, entering, releaseId = null ) => round.flatMap( ( row ) => [ ...guardStatements( row.id ), staleStatement( row.id, row.content_hash ),
+    unblocked( row.id ), entering.includes( row ) ? unreleased( row.id ) : member( row.id, releaseId ) ] );
 
 // The round and each version's changelog as submitted (§7.4).
 const roundStatements = async ( db, releaseId, roundNo, round, author ) => {
@@ -167,6 +167,12 @@ const roundStatements = async ( db, releaseId, roundNo, round, author ) => {
 // the first look, and on PostgreSQL both committed while the check ran before the lock (final review of plan 6b, I1).
 const unreleased = ( versionId ) => ( { sql: "INSERT INTO write_guards ( reason ) SELECT 'stale' FROM versions WHERE id = ? AND release_id IS NOT NULL",
     params: [ versionId ] } );
+
+// A version still in the release, checked under its lock, which comes first in the batch. Read before the batch only, a version
+// withdrawn between that read and the batch was taken into the round, which went under review holding a version no longer in the
+// release (CodeRabbit on PR 11). Refused as stale, the round is read again without it.
+const member = ( versionId, releaseId ) => ( { sql: "INSERT INTO write_guards ( reason ) SELECT 'stale' FROM versions WHERE id = ? AND ( release_id IS NULL OR release_id <> ? )",
+    params: [ versionId, releaseId ] } );
 
 // A version with no blocking anomaly, checked under its lock, which comes first in the batch. The read before the batch gives
 // the reasons a person is shown; this check is what holds. An upload writes its content and then its check in two batches, and a
@@ -331,7 +337,7 @@ module.exports.submitRound = async ( db, releaseId, input ) => {
             // The release is as it was read: a decision or another round in between makes this one stale.
             module.exports.lockRelease( releaseId ),
             module.exports.releaseIs( releaseId, release.status ),
-            ...lockedRound( round, added ),
+            ...lockedRound( round, added, releaseId ),
             { sql: "UPDATE releases SET status = ? WHERE id = ?", params: [ RELEASE_STATUS.REVIEW, releaseId ] },
             ...added.map( ( row ) => ( { sql: "UPDATE versions SET release_id = ? WHERE id = ?", params: [ releaseId, row.id ] } ) ),
             ...await roundStatements( db, releaseId, roundNo, round, author ),

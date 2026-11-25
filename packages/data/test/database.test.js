@@ -95,11 +95,15 @@ eachDatabase( "Database", ( db ) => {
             }
         };
         setImmediate( tick );
-        await db().run( "INSERT INTO t ( a, b ) VALUES ( ?, ? )", [ 1, "x" ] );
-        await db().get( "SELECT b FROM t WHERE a = ?", [ 1 ] );
-        await db().all( "SELECT a, b FROM t" );
-        await db().batch( [ { sql: "UPDATE t SET b = ? WHERE a = ?", params: [ "y", 1 ] } ] );
-        running = false;
+        // Stopped whatever a call does: left ticking after a rejection, the loop never drained and the file never ended (CodeRabbit on PR 11).
+        try {
+            await db().run( "INSERT INTO t ( a, b ) VALUES ( ?, ? )", [ 1, "x" ] );
+            await db().get( "SELECT b FROM t WHERE a = ?", [ 1 ] );
+            await db().all( "SELECT a, b FROM t" );
+            await db().batch( [ { sql: "UPDATE t SET b = ? WHERE a = ?", params: [ "y", 1 ] } ] );
+        } finally {
+            running = false;
+        }
         assert.ok( turns >= 4, `the loop turned ${ turns } times in four calls` );
     } );
 } );

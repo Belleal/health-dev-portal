@@ -126,10 +126,12 @@ eachDatabase( "Releases", ( db ) => {
         assert.deepEqual( await resubmissionRefusals( db(), release ), [] );
         await db().run( "INSERT INTO anomalies ( version_id, anomaly_no, item_no, type, level, message, sheet, row_number, column_number, details ) VALUES ( ?, 9001, NULL, 'synthetic', 'blocking', 'A synthetic blocking anomaly', NULL, NULL, NULL, '{}' )", [ theirs ] );
         await db().run( "INSERT INTO conflicts ( id, version_id, item_key, created_at ) VALUES ( 'c-two', ?, 'element:P001:contents/lrn#1', ? )", [ mine, NOW.toISOString() ] );
-        const reasons = ( await resubmissionRefusals( db(), release ) ).map( ( reason ) => [ reason.version, reason.rule ] );
-        assert.deepEqual( reasons, [ [ mine, "conflict" ], [ theirs, "blocking" ] ], "each reason names its own version" );
-        assert.deepEqual( await submitRound( db(), release, { actor: ACTOR, now: NOW } ).then( () => null, ( error ) => error.reasons.map( ( reason ) => [ reason.version, reason.rule ] ) ), reasons,
-            "and the round is refused with the same" );
+        // In the order the release's members are read, which no SQL here fixes: compared as sets of pairs (CodeRabbit on PR 11).
+        const sorted = ( pairs ) => [ ...pairs ].sort( ( a, b ) => a.join( "|" ) < b.join( "|" ) ? -1 : a.join( "|" ) > b.join( "|" ) ? 1 : 0 );
+        const reasons = sorted( ( await resubmissionRefusals( db(), release ) ).map( ( reason ) => [ reason.version, reason.rule ] ) );
+        assert.deepEqual( reasons, sorted( [ [ mine, "conflict" ], [ theirs, "blocking" ] ] ), "each reason names its own version" );
+        assert.deepEqual( await submitRound( db(), release, { actor: ACTOR, now: NOW } ).then( () => null, ( error ) => sorted( error.reasons.map( ( reason ) => [ reason.version, reason.rule ] ) ) ),
+            reasons, "and the round is refused with the same" );
         // Out of the queues the later tests read.
         await db().run( "UPDATE releases SET status = 'abandoned' WHERE id = ?", [ release ] );
     } );
@@ -218,6 +220,21 @@ eachDatabase( "Releases", ( db ) => {
             assert.deepEqual( round.comments.map( ( one ) => [ one.version, one.spec ] ), [ [ null, null ], [ list, "CL013" ] ], read.name );
         }
         assert.deepEqual( ( await releaseOverview( db(), release ) ).versions.map( ( one ) => one.spec ), [ "e-counted" ], "the list has left the release" );
+        await db().run( "UPDATE releases SET status = 'abandoned' WHERE id = ?", [ release ] );
+    } );
+
+    // A version withdrawn between the round's read of the release's members and its batch was still taken into the round, which went under
+    // review holding a version no longer in the release (CodeRabbit on PR 11, releases.js:152).
+    it( "keeps a version withdrawn meanwhile out of the round it submits", async () => {
+        const mine = await developing( "e-round-mine", "module", cleanModule( "e-round-mine", null ) );
+        const theirs = await developing( "e-round-theirs", "module", cleanModule( "e-round-theirs", null ) );
+        const release = await submitRelease( db(), { versions: [ mine, theirs ], summary: SUMMARY, actor: ACTOR, now: NOW } );
+        await returnRelease( db(), release, { comments: [ { text: "Към изданието." } ], actor: APPROVER, now: NOW } );
+        assert.equal( await submitRound( interleaved( db(), () => withdrawVersion( db(), theirs, BY_EDITOR ) ), release, { actor: ACTOR, now: NOW } ), 2 );
+        assert.equal( ( await db().get( "SELECT release_id FROM versions WHERE id = ?", [ theirs ] ) ).release_id, null, "withdrawn" );
+        const [ , second ] = ( await loadRelease( db(), release ) ).rounds;
+        assert.deepEqual( second.versions.map( ( one ) => one.version ), [ mine ], "the round holds only what is in the release" );
+        // Out of the queues the later tests read.
         await db().run( "UPDATE releases SET status = 'abandoned' WHERE id = ?", [ release ] );
     } );
 
