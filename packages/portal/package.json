@@ -37,8 +37,8 @@
         "@health-dev-portal/importer": "*",
         "@health-dev-portal/spec-model": "*",
         "@ti-engine/core": "^1.23.0",
-        "@ti-engine/web-content": "^0.5.4",
-        "@ti-engine/web-framework": "^1.63.1"
+        "@ti-engine/web-content": "^0.5.5",
+        "@ti-engine/web-framework": "^1.66.1"
     },
     "scripts": {
         "fonts": "node scripts/copy-fonts.js",
@@ -47,8 +47,8 @@
         "start": "node -e \"require( '@ti-engine/core' )\""
     },
     "devDependencies": {
-        "@axe-core/playwright": "4.14.0",
-        "playwright": "1.65.0",
+        "@axe-core/playwright": "4.14.1",
+        "playwright": "1.66.1",
         "xmllint-wasm": "5.3.0"
     }
 }
